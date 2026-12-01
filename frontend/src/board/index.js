@@ -316,18 +316,12 @@ export class Board3D {
         // Selective bloom on hardware GPUs (lit HDR segments cross the
         // threshold); a software rasterizer keeps the plain, cheap path.
         this._ensureComposer();
-        this._raf = requestAnimationFrame(this._loop);
-        // IO state (LED levels, segment persistence, key caps) evolves on a
-        // cheap 10 Hz timer, decoupled from the GPU render rate. The timer
-        // no-ops while the board is static (_ioNeedsWork), so a settled board
-        // costs no easing, no buffer uploads and no frames at all.
+        // IO state (LED levels, segment persistence, key caps, DIP levers)
+        // evolves inside _loop() at native 60 fps when active (0 fps when
+        // sleeping) so physical clicks animate with <16 ms latency instead of
+        // waiting on a 10 Hz (100 ms) polling interval.
         this._ioLast = performance.now();
-        this._ioTimer = setInterval(() => {
-            const now = performance.now();
-            const dt = Math.min(0.1, (now - this._ioLast) / 1000);
-            this._ioLast = now;
-            this._updateIO(now, dt);
-        }, 100);
+        this._raf = requestAnimationFrame(this._loop);
         if (this.composer) this.composer.render();
         else this.renderer.render(this.scene, this.camera); // first render → ready
         if (this.container) this.container.dataset.ready = "1";
@@ -338,8 +332,11 @@ export class Board3D {
     _wake() {
         this._dirty = true;
         this._lastActive = performance.now();
+        // Also reset _ioLast when waking from sleep so the first animated
+        // frame uses a crisp 16 ms dt instead of a stale multi-second gap.
         if (this._sleeping && !this._disposed) {
             this._sleeping = false;
+            this._ioLast = this._lastActive;
             this._raf = requestAnimationFrame(this._loop);
         }
     }
@@ -642,10 +639,12 @@ export class Board3D {
 
     // ------------------------------------------------------------ live mode ----
     /** Bind the full board map (with pins) used to route live frame signals. */
-    setLiveMap(boardMap) {
+    setLiveMap(boardMap, clockPeriodNs = null) {
         this._liveMap = boardMap || null;
         this._liveRoutes = null;
-        this._liveClockNs = 10;
+        const boardClockNs = 1e9 / (this.profile?.board?.clockHz || 50_000_000);
+        const period = Number(clockPeriodNs);
+        this._liveClockNs = Number.isFinite(period) && period > 0 ? period : boardClockNs;
         return this;
     }
 
@@ -657,8 +656,9 @@ export class Board3D {
     applyLiveFrame(frame) {
         if (!this.io || !frame) return null;
         if (!this._liveRoutes) this._liveRoutes = buildRoutes(this.pinIndex, this._liveMap);
+        const boardClockNs = 1e9 / (this.profile?.board?.clockHz || 50_000_000);
         const state = frameToBoardState(frame, this._liveRoutes, {
-            digits: 4, segments: 8, clockPeriodNs: this._liveClockNs || 10,
+            digits: 4, segments: 8, clockPeriodNs: this._liveClockNs || boardClockNs,
         });
         for (const led of state.leds) {
             const l = this.io.leds[led.index];
@@ -667,20 +667,33 @@ export class Board3D {
                 // Floating/uninitialized: amber flicker — an obvious hardware
                 // bug indicator that can never be mistaken for a lit LED.
                 l.metaChar = led.meta;
-                this._paintLed(led.index, 0.3 + 0.14 * Math.sin(performance.now() / 90));
+                const level = 0.3 + 0.14 * Math.sin(performance.now() / 90);
+                l.target = level;
+                this._paintLed(led.index, level);
                 if (l.material?.emissive?.setHex) l.material.emissive.setHex(0xffb020);
             } else {
                 if (l.metaChar) {
                     l.metaChar = null;
                     if (l.material?.emissive?.setHex) l.material.emissive.setHex(0xff1e1e);
                 }
+                l.target = led.duty;
                 this._paintLed(led.index, led.duty);
             }
         }
+        // Clear any batch-capture duty accumulation so _updateIO() uses live
+        // frame coincidence, measured scan rate (<60 Hz flicker), and live
+        // unblanked-mux ghost bleed instead of a stale batch POV image.
+        this._dutyTotal = 0;
+        this._scanHz = Number(state.scanHz) || 0;
         const d = this.io.display;
-        for (let i = 0; i < 32 && i < state.segments.length; i += 1) {
-            d.segHold[i] = state.segments[i];
-            d.segCurrent[i] = state.segments[i];
+        const instantaneous = isInstantaneousScan(this._scanHz) && state.instSegments.length > 0;
+        for (let i = 0; i < 32; i += 1) {
+            const dutyVal = i < state.segments.length ? state.segments[i] : 0;
+            const instVal = i < state.instSegments.length ? state.instSegments[i] : dutyVal;
+            this._ghost[i] = i < state.ghosts.length ? state.ghosts[i] : 0;
+            d.segHold[i] = dutyVal;
+            d.segTarget[i] = instVal;
+            d.segCurrent[i] = instantaneous ? instVal : dutyVal;
         }
         this._paintDisplay();
         this._liveMeta = state.metas;
@@ -1038,6 +1051,12 @@ export class Board3D {
         // events must be able to re-dirty the next frame (damping tail).
         this._dirty = false;
         this.renderer.info.reset();
+
+        // Advance IO animations (key caps, DIP levers, LEDs, 7-seg, buzzer)
+        // at native frame rate for <16 ms visual responsiveness.
+        const ioDt = Math.min(0.05, Math.max(0.001, (now - (this._ioLast || now)) / 1000));
+        this._ioLast = now;
+        this._updateIO(now, ioDt);
 
         // fps (rolling, sampled twice a second)
         this._fps.frames += 1;

@@ -61,13 +61,13 @@ export function buildIO(mats, {
         const [cx, cy] = pos;
         const x = wx(cx), z = wz(cy);
         const body = new THREE.Mesh(
-            new RoundedBoxGeometry(size[0], 6.5, size[1], 1, 0.5), mats.silver);
-        body.position.set(x, BOARD_TOP + 3.25, z);
+            new RoundedBoxGeometry(size[0], 6.0, size[1], 1, 0.5), mats.plasticWhite);
+        body.position.set(x, BOARD_TOP + 3.0, z);
         body.castShadow = true;
         body.userData = { componentId: "SW1", kind: "power-switch", pinId: null, polarity: null, label: "SW1 power (self-locking)" };
         group.add(body);
-        const cap = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.4, 5.2, 20), mats.red);
-        cap.position.set(x, BOARD_TOP + 8.2, z + 1.2);
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 3.2, 4.8, 20), mats.red);
+        cap.position.set(x, BOARD_TOP + 7.8, z);
         cap.castShadow = true;
         cap.userData = { componentId: "SW1", kind: "power-switch", pinId: null, polarity: null, label: "Power" };
         group.add(cap);
@@ -89,7 +89,7 @@ export function buildIO(mats, {
         cap.castShadow = true;
         cap.userData = { ...userData };
         group.add(base, cap);
-        pickables.push(cap);
+        pickables.push(base, cap);
         return { base, cap, pressed: false, baseY: cap.position.y, pressY: cap.position.y - 1.1 };
     };
 
@@ -99,7 +99,8 @@ export function buildIO(mats, {
         if (!def || !Array.isArray(def.pos)) continue;
         const entry = pinOf(`KEY[${i}]`);
         const el = mkKey(def, {
-            componentId: `S${i + 1}`, kind: "button", pinId: entry ? entry.pinId : `KEY[${i}]`,
+            componentId: `S${i + 1}`, kind: "button", elementIndex: i,
+            pinId: entry ? entry.pinId : `KEY[${i}]`,
             polarity: entry ? entry.polarity : "active-low", label: `KEY${i + 1} (S${i + 1})`,
         });
         keys.push(el);
@@ -182,8 +183,8 @@ export function buildIO(mats, {
     })();
 
     // ------------------------------------------------------------------- LEDs
-    // Individual lens meshes with emissive materials — no additive glow
-    // sprites (they washed the whole board out under bloom).
+    // Crisp white SMD carrier frames + emissive diode lenses (matching the
+    // real RZ-EasyFPGA A2.2 LED1..LED4 bank between U6 SDRAM and S1).
     const leds = [];
     for (let i = 0; i < ledCount; i += 1) {
         const def = defOf(`LED${i + 1}`, dyn?.leds?.[i]);
@@ -196,11 +197,14 @@ export function buildIO(mats, {
         const diode = ledMeta?.diodes?.[i];
         const net = ledMeta?.nets?.[i];
         const dual = diode && net ? ` / ${diode} (net ${net})` : "";
+        const carrier = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.55, 3.2), mats.plasticWhite);
+        carrier.position.set(x, BOARD_TOP + 0.28, z);
+        group.add(carrier);
         const material = mats.ledLens.clone();
         material.emissive.setHex(0xff1e1e);
         material.emissiveIntensity = 0;
-        const lens = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.85, 1.6), material);
-        lens.position.set(x, BOARD_TOP + 0.45, z);
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.75, 2.2), material);
+        lens.position.set(x, BOARD_TOP + 0.62, z);
         lens.userData = {
             componentId: `LED${i + 1}`, kind: "led", elementIndex: i,
             pinId: entry ? entry.pinId : `LED[${i}]`,
@@ -225,12 +229,19 @@ export function buildIO(mats, {
         const def = dyn?.display || canonical;
         const [cx, cy] = Array.isArray(def?.pos) ? def.pos : canonical.pos;
         const x = wx(cx), z = wz(cy);
-        const body = new THREE.Mesh(new RoundedBoxGeometry(30, 8, 16, 1, 0.6), mats.darkEpoxy);
-        body.position.set(x, BOARD_TOP + 4, z);
+        // Real 3461BS 4-digit module has white plastic side walls + recessed
+        // dark-grey front face (visible in Foto_Rz-EasyFPGA_A2.2.jpg & board_v3.jpg).
+        const body = new THREE.Mesh(new RoundedBoxGeometry(30, 7.6, 14.5, 1, 0.4), mats.plasticWhite);
+        body.position.set(x, BOARD_TOP + 3.8, z);
         body.castShadow = true;
         body.visible = displayPresent;
         body.userData = { componentId: "DISP1", kind: "display", pinId: null, polarity: null, label: "DISP1 4-digit 7-seg" };
         group.add(body);
+        const face = new THREE.Mesh(new THREE.BoxGeometry(28.8, 0.35, 13.3), mats.darkEpoxy);
+        face.position.set(x, BOARD_TOP + 7.55, z);
+        face.visible = displayPresent;
+        face.userData = body.userData;
+        group.add(face);
 
         const bitToName = Object.fromEntries(Object.entries(segBitMap).map(([n, b]) => [b, n]));
         const segGeo = new THREE.BoxGeometry(4.3, 0.16, 0.95);
@@ -257,7 +268,7 @@ export function buildIO(mats, {
                 const rot = kind === "v" ? Math.PI / 2 - DIGIT_SLEW : 0;
                 q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rot);
                 const s = kind === "dp" ? new THREE.Vector3(0.5, 1, 0.55) : new THREE.Vector3(1, 1, 1);
-                pos.set(x + digitX + sx, BOARD_TOP + 8.14, z + sz);
+                pos.set(x + digitX + sx, BOARD_TOP + 7.82, z + sz);
                 m.compose(pos, q, s);
                 segInst.setMatrixAt(d * 8 + bit, m);
                 segInst.setColorAt(d * 8 + bit, DARK_COLOR);
@@ -289,7 +300,7 @@ export function buildIO(mats, {
         let k = 0;
         for (let side = -1; side <= 1; side += 2) {
             for (let i = 0; i < 6; i += 1) {
-                m.setPosition(x - 11.25 + i * 4.5, BOARD_TOP + 0.08, z + side * 7.6);
+                m.setPosition(x - 11.25 + i * 4.5, BOARD_TOP + 0.08, z + side * 6.8);
                 pins.setMatrixAt(k++, m);
             }
         }
@@ -335,8 +346,10 @@ export function buildIO(mats, {
         const [cx, cy] = Array.isArray(def?.pos) ? def.pos : canonical.pos;
         const x = wx(cx), z = wz(cy);
         const entry = pinOf("FPGA_BUZZER");
-        const body = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 7.5, 9, 28), mats.plasticBlack);
-        body.position.set(x, BOARD_TOP + 4.5, z);
+        const r = (def?.dia || 13.5) / 2;
+        const h = def?.h || 8.5;
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 28), mats.plasticBlack);
+        body.position.set(x, BOARD_TOP + h / 2, z);
         body.castShadow = true;
         body.userData = {
             componentId: "SP1", kind: "buzzer",
@@ -348,7 +361,7 @@ export function buildIO(mats, {
             new THREE.CylinderGeometry(1.1, 1.1, 0.3, 12),
             new THREE.MeshStandardMaterial({ color: 0x05070a, roughness: 0.8 }),
         );
-        hole.position.set(x, BOARD_TOP + 9.05, z);
+        hole.position.set(x, BOARD_TOP + h + 0.05, z);
         group.add(hole);
         pickables.push(body);
         probePoints.push({

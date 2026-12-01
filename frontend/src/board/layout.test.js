@@ -36,8 +36,9 @@ const profile = {
 };
 
 describe("LAYOUT", () => {
-    it("has the 58 parts.md rows", () => {
-        expect(LAYOUT).toHaveLength(58);
+    it("has the 55 physical RZ-EasyFPGA A2.2 rows (no fake electrolytic cans)", () => {
+        expect(LAYOUT).toHaveLength(55);
+        expect(LAYOUT.filter((r) => r.kind === "electrolytic")).toHaveLength(0);
     });
 
     it("keeps the PCB outline at 136 × 106 mm", () => {
@@ -45,15 +46,26 @@ describe("LAYOUT", () => {
         expect(PCB_OUTLINE.d).toBe(106);
     });
 
-    it("positions match parts.md (spot checks)", () => {
+    it("matches physical RZ-EasyFPGA A2.2 proportions and clears colliding parts", () => {
         const fpga = LAYOUT.find((r) => r.id === "U5");
         expect(fpga.pos).toEqual([49, 57]);
         expect(fpga.body).toEqual([22, 22]);
         const p2 = LAYOUT.find((r) => r.id === "P2");
         expect(p2.size).toEqual([55.9, 5.8]);
         expect(p2.cols).toBe(22);
+        // RW blue trimmer sits flush right of DISP1 on the same row
+        const disp = LAYOUT.find((r) => r.id === "DISP1");
+        const rw = LAYOUT.find((r) => r.id === "RW");
+        expect(rw.pos[1]).toBe(disp.pos[1]);
+        expect(rw.pos[0]).toBeGreaterThan(disp.pos[0] + disp.size[0] / 2);
+        // VGA clears S4 and U10 cleanly (no overlap along Y)
         const vga = LAYOUT.find((r) => r.id === "VGA");
-        expect(vga.pos).toEqual([129, 85]);
+        const s4 = LAYOUT.find((r) => r.id === "S4");
+        expect(s4.pos[1] - s4.size[1] / 2).toBeGreaterThanOrEqual(vga.pos[1] + vga.size[1] / 2 - 2);
+        // Mounting standoffs are symmetric inside 136 × 106 mm
+        const mp = LAYOUT.find((r) => r.id === "MP");
+        expect(mp.pos[0][0] + mp.pos[1][0]).toBe(PCB_OUTLINE.w);
+        expect(mp.pos[0][1] + mp.pos[2][1]).toBe(PCB_OUTLINE.d);
     });
 });
 

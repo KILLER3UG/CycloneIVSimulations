@@ -166,4 +166,90 @@ describe("buildRoutes", () => {
         expect(r.digits).toEqual([{ port: "DIG", bit: 0, index: 0 }]);
         expect(r.buzzer).toEqual({ port: "BEEP", bit: 0 });
     });
+
+    it("preserves physical LED elementIndex and active-low polarity from pinIndex", () => {
+        const pinIndex = {
+            index: new Map([
+                ["PIN_85", { kind: "led", elementIndex: 2, polarity: "active-low" }],
+                ["PIN_84", { kind: "led", elementIndex: 3, polarity: "active-low" }],
+            ]),
+        };
+        const boardMap = {
+            pins: { MY_OUT: ["PIN_85", "PIN_84"] },
+        };
+        const r = buildRoutes(pinIndex, boardMap);
+        expect(r.leds).toEqual([
+            { port: "MY_OUT", bit: 0, index: 2, polarity: "active-low" },
+            { port: "MY_OUT", bit: 1, index: 3, polarity: "active-low" },
+        ]);
+    });
+});
+
+describe("active-low RZ-EasyFPGA A2.2 polarity in live mode", () => {
+    it("inverts active-low LED duty (0 -> lit, 1 -> off) and supports PWM dimming", () => {
+        const routes = {
+            leds: [
+                { port: "LED", bit: 0, index: 0, polarity: "active-low" },
+                { port: "LED", bit: 1, index: 1, polarity: "active-low" },
+                { port: "LED", bit: 2, index: 2, polarity: "active-low" },
+            ],
+            segments: [],
+            digits: [],
+            buzzer: null,
+        };
+        // LED(0) driven '0' (duty=0 high) -> 100% lit
+        // LED(1) driven '1' (duty=1000 high) -> 0% off
+        // LED(2) driven low 25% of frame (duty=750 high) -> 25% lit
+        const frame = {
+            values: { LED: 2 },
+            duty: { LED: [0, 1000, 750] },
+            cycles: 100,
+        };
+        const s = frameToBoardState(frame, routes);
+        expect(s.leds[0]).toMatchObject({ index: 0, duty: 1, rawDuty: 1, meta: null });
+        expect(s.leds[1]).toMatchObject({ index: 1, duty: 0, rawDuty: 0, meta: null });
+        expect(s.leds[2].rawDuty).toBeCloseTo(0.25, 5);
+        expect(s.leds[2].duty).toBeCloseTo(Math.pow(0.25, 0.45), 5);
+    });
+
+    it("uses 20 ns (50 MHz) as default buzzer clock period", () => {
+        const routes = { leds: [], segments: [], digits: [], buzzer: { port: "BEEP", bit: 0 } };
+        const frame = {
+            values: { BEEP: 0 },
+            cycles: 50000,
+            buzzer: { toggles: 2, activeCycles: 25000 },
+        };
+        // 2 toggles / (2 * 50000 * 20 ns) = 1000 Hz
+        const s = frameToBoardState(frame, routes);
+        expect(s.buzzer.mode).toBe("tone");
+        expect(s.buzzer.freq).toBeCloseTo(1000, 1);
+    });
+
+    it("propagates scanHz, instantaneous segments, and clamped ghost bleed for 7-segment displays", () => {
+        const routes = { leds: [], segments: [], digits: [], buzzer: null };
+        const coin = new Array(32).fill(0);
+        coin[0] = 250; // DIG0 seg a at 25% duty
+        const instSeg = new Array(32).fill(0);
+        instSeg[0] = 1;
+        const ghost = new Array(32).fill(0);
+        ghost[8] = 80;   // 0.08 bleed into DIG1 seg a
+        ghost[9] = 500;  // capped at 0.25
+        const frame = {
+            values: {},
+            cycles: 16000,
+            coin,
+            scanHz: 28.5,
+            instSeg,
+            ghost,
+        };
+        const s = frameToBoardState(frame, routes);
+        expect(s.scanHz).toBeCloseTo(28.5, 4);
+        expect(s.instSegments).toHaveLength(32);
+        expect(s.instSegments[0]).toBe(1);
+        expect(s.instSegments[1]).toBe(0);
+        expect(s.ghosts).toHaveLength(32);
+        expect(s.ghosts[8]).toBeCloseTo(0.08, 4);
+        expect(s.ghosts[9]).toBeCloseTo(0.25, 4);
+        expect(s.ghosts[0]).toBe(0);
+    });
 });

@@ -4,6 +4,21 @@ All notable changes to **Cyclone IV Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9] - 2026-12-01
+
+### Added
+- **Behavioral HY57V641620 SDRAM model** (CAS 2/3, burst 1–8, DQM byte masks, 64 ms refresh decay), auto-attached in both batch and live simulation.
+- **Live 7-segment scan rate, flicker and unblanked ghosting** telemetry, and active-region live VGA sampling.
+- **Live waveform streaming**, Deeds-style clock heartbeat, sustained 3D `RESET` hold, and direct 3D key clicks without camera drag.
+- Clockless combinational live mode, QSF Pin Planner honoring in live mode, auto `-fsynopsys` for legacy `std_logic_unsigned/arith` designs, and generic-expression vector widths.
+
+### Changed
+- **RZ-EasyFPGA A2.2 physical accuracy**: active-low LED/KEY/DIP/7-seg/buzzer polarity, 50 MHz default clock, correct 136×106 mm board, header silkscreen, and removed fake capacitors.
+- **Near-zero input latency**: adaptive GHDL frame budget with an urgent input probe, event-driven pace loop, and 60 fps demand-driven 3D I/O updates (no more 100 ms polling); optional millisecond switch bounce.
+
+### Fixed
+- Uppercase `STD_LOGIC_VECTOR` parsing, `WIDTH - 1 downto 0` ranges, and Quartus `DEVICE AUTO` QSF handling.
+
 ## [0.1.8] - 2026-11-24
 
 ### Added

@@ -39,40 +39,54 @@ export function createInteractions(board, host, h) {
 
     function handlePress(hit) {
         const ud = hit.object.userData || {};
-        if (ud.kind === "button" && /^S[1-4]$/.test(ud.componentId || "")) {
-            const index = Number(ud.componentId.slice(1)) - 1;
-            board.pressKey(index, true);
-            h.onKeyPress?.(index, true);
-            pressed = { type: "key", index };
-            return true;
+        if (ud.kind === "button") {
+            const index = Number.isInteger(ud.elementIndex)
+                ? ud.elementIndex
+                : (/^S(\d+)$/.test(ud.componentId || "") ? Number(ud.componentId.slice(1)) - 1 : -1);
+            if (index >= 0) {
+                board.pressKey(index, true);
+                h.onKeyPress?.(index, true);
+                pressed = { type: "key", index };
+                if (board.controls) board.controls.enabled = false;
+                return true;
+            }
         }
         if (ud.kind === "reset") {
             board.pressReset(true);
             h.onResetPress?.(true);
             pressed = { type: "reset" };
+            if (board.controls) board.controls.enabled = false;
             return true;
         }
         return false;
+    }
+
+    function releasePressed() {
+        if (!pressed) return;
+        if (pressed.type === "key") {
+            board.pressKey(pressed.index, false);
+            h.onKeyPress?.(pressed.index, false);
+        }
+        if (pressed.type === "reset") {
+            board.pressReset(false);
+            h.onResetPress?.(false);
+        }
+        pressed = null;
+        if (board.controls) board.controls.enabled = true;
     }
 
     dom.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
         downAt = { x: e.clientX, y: e.clientY };
         const hit = pick(e);
-        if (hit) handlePress(hit);
+        if (hit && handlePress(hit)) {
+            e.preventDefault();
+        }
     });
 
-    window.addEventListener("pointerup", () => {
-        if (pressed?.type === "key") {
-            board.pressKey(pressed.index, false);
-            h.onKeyPress?.(pressed.index, false);
-        }
-        if (pressed?.type === "reset") {
-            board.pressReset(false);
-            h.onResetPress?.(false);
-        }
-        pressed = null;
-    });
+    window.addEventListener("pointerup", releasePressed);
+    window.addEventListener("pointercancel", releasePressed);
+    window.addEventListener("blur", releasePressed);
 
     dom.addEventListener("click", (e) => {
         // only treat as a click when the pointer barely moved (not an orbit drag)

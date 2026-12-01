@@ -117,6 +117,24 @@ export function createWaveformView(host, { onValuesAt } = {}) {
         scheduleDraw();
     }
 
+    /** Append one live co-simulation frame to a bounded rolling waveform window. */
+    function appendLiveCycle(entry, maxLen = 512) {
+        if (!entry || !Number.isFinite(entry.time)) return;
+        const prevEnd = cycles.length ? cycles[cycles.length - 1].time : 0;
+        const following = cycles.length < 2 || view.t1 >= prevEnd - Math.max(1, (view.t1 - view.t0) * 0.05);
+        // Reset buffer cleanly if time jumped backward (new live session)
+        if (cycles.length && entry.time < prevEnd) cycles = [];
+        cycles.push(entry);
+        if (cycles.length > maxLen) cycles.splice(0, cycles.length - maxLen);
+        const tMin = cycles[0].time;
+        duration = cycles[cycles.length - 1].time;
+        if (following) {
+            view = { t0: tMin, t1: Math.max(duration, tMin + 1) };
+        }
+        empty.classList.add("hidden");
+        scheduleDraw();
+    }
+
     function ensureVisible(name) {
         if (!visible.has(name)) { visible.add(name); renderSignalPicker(); }
     }
@@ -448,7 +466,7 @@ export function createWaveformView(host, { onValuesAt } = {}) {
     resize();
 
     return {
-        setSignals, setData, addCycles, setCursor, addProbeSignal, ensureVisible,
+        setSignals, setData, addCycles, appendLiveCycle, setCursor, addProbeSignal, ensureVisible,
         fit, zoomBy, resize, draw,
         getData: () => cycles,
     };

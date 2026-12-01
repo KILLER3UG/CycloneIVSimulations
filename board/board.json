@@ -52,7 +52,7 @@
     "name": "RZ-EasyFPGA A2.2",
     "vendor": "RZRD (www.rzrd.net)",
     "fpga": "EP4CE6E22C8N",
-    "dimensions": "21 x 15 x 11 cm",
+    "dimensions": "136 x 106 mm",
     "pcbMm": {
       "w": 136,
       "d": 106,

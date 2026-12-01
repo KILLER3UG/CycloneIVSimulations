@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .board_detect import board_models
 from .live_wrapper import build_live_wrapper
 from .paths import bundle_root
 from .peripherals import decode_uart
@@ -115,17 +116,22 @@ class LiveSession:
 
         work = wd / "wk"
         work.mkdir(exist_ok=True)
-        analyze = self._ghdl(["-a", "--std=08", f"--workdir={work}"] + [str(p) for p in paths])
+        synopsys = any(
+            re.search(r"\buse\s+ieee\.std_logic_(?:arith|unsigned|signed)\b", content or "", re.IGNORECASE)
+            for _name, content in self.sources
+        )
+        syn_flags = ["-fsynopsys"] if synopsys else []
+        analyze = self._ghdl(["-a", "--std=08", *syn_flags, f"--workdir={work}"] + [str(p) for p in paths])
         if analyze.returncode != 0:
             self.start_error = analyze.stderr[-2000:] or analyze.stdout[-2000:]
             return False
-        elaborate = self._ghdl(["-e", "--std=08", f"--workdir={work}", f"live_{self.wrapper['entity'].lower()}"])
+        elaborate = self._ghdl(["-e", "--std=08", *syn_flags, f"--workdir={work}", f"live_{self.wrapper['entity'].lower()}"])
         if elaborate.returncode != 0:
             self.start_error = elaborate.stderr[-2000:] or elaborate.stdout[-2000:]
             return False
 
         self.proc = subprocess.Popen(
-            [self.ghdl_exe, "-r", "--std=08", f"--workdir={work}",
+            [self.ghdl_exe, "-r", "--std=08", *syn_flags, f"--workdir={work}",
              f"live_{self.wrapper['entity'].lower()}"],
             cwd=str(wd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, bufsize=1,
@@ -174,6 +180,12 @@ class LiveSession:
                                        "activeCycles": int(active or 0)}
                 elif line.startswith("C "):
                     frame["coin"] = [int(x) for x in line[2:].split(",") if x != ""]
+                elif line.startswith("E "):
+                    frame["digEdges"] = int(line[2:] or 0)
+                elif line.startswith("H "):
+                    frame["ghost"] = [int(x) for x in line[2:].split(",") if x != ""]
+                elif line.startswith("I "):
+                    frame["instSeg"] = [int(x) for x in line[2:].split(",") if x != ""]
                 elif line.startswith("X "):
                     parts = line[2:].split()
                     if len(parts) >= 3:
@@ -335,7 +347,7 @@ class LiveController:
         sources: List[tuple],
         board_map: Any,
         profile: dict,
-        clock_port: str,
+        clock_port: Optional[str],
         clock_period_ns: float,
         reset_port: Optional[str],
         reset_cycles: int,
@@ -346,6 +358,7 @@ class LiveController:
         self.entity = entity
         self.board_map = board_map
         self.profile = profile
+        self.combinational = not bool(clock_port)
         self.clock_period_ns = float(clock_period_ns)
         self.reset_port = reset_port
         self.reset_cycles = int(reset_cycles)
@@ -387,29 +400,47 @@ class LiveController:
                          "e": _find_lcd_port(r"lcd_e"),
                          "data": _find_lcd_port(r"lcd_d")}
 
-        # DIG×SEG coincidence tracking: find the design's SEG and DIG ports
-        # (their pin sets must sit inside the board's segment/digit banks).
+        # DIG×SEG coincidence tracking: resolve EVERY physical digit (DIG[0..3])
+        # and physical segment (SEG[0..7]) pin to the exact (port, vhdl_element)
+        # bound in board_map.pins so arbitrary Pin Planner mappings, scalar
+        # ports, and MSB-first vectors (e.g. seven_seg(6 downto 0) = a..g) map
+        # to the exact physical tubes and segments on the board.
         disp = profile.get("displays") or {}
-        seg_pins = {str(p).upper() for p in ((disp.get("pins") or {}).get("SEG")) or []}
-        dig_pins = {str(p).upper() for p in ((disp.get("pins") or {}).get("DIG")) or []}
-        seg_port = dig_port = None
-        for port, plist in (board_map.pins or {}).items():
-            ups = [str(p).upper() for p in plist or []]
-            if not ups:
+        seg_pin_list = [str(p).upper() for p in ((disp.get("pins") or {}).get("SEG")) or []]
+        dig_pin_list = [str(p).upper() for p in ((disp.get("pins") or {}).get("DIG")) or []]
+        seg_pin_index = {pin: i for i, pin in enumerate(seg_pin_list)}
+        dig_pin_index = {pin: i for i, pin in enumerate(dig_pin_list)}
+        ports_by_lower = {p.name.lower(): p for p in entity.ports}
+        dig_slots: Dict[int, tuple] = {}
+        seg_slots: Dict[int, tuple] = {}
+        for port_name, plist in (board_map.pins or {}).items():
+            p_obj = ports_by_lower.get(str(port_name).lower())
+            if p_obj is None or p_obj.is_input:
                 continue
-            if seg_port is None and all(p in seg_pins for p in ups):
-                seg_port = port
-            if dig_port is None and all(p in dig_pins for p in ups):
-                dig_port = port
+            w = p_obj.width or 1
+            for offset, raw_pin in enumerate(plist or []):
+                pin = str(raw_pin or "").upper()
+                if not pin:
+                    continue
+                if w == 1:
+                    elem = None
+                elif p_obj.right is not None:
+                    elem = (p_obj.right + offset) if p_obj.downto else (p_obj.right - offset)
+                else:
+                    elem = offset
+                if pin in dig_pin_index:
+                    dig_slots[dig_pin_index[pin]] = (p_obj.name, elem)
+                if pin in seg_pin_index:
+                    seg_slots[seg_pin_index[pin]] = (p_obj.name, elem)
         seg_dig_map = None
-        if seg_port and dig_port:
+        if dig_slots and seg_slots:
             seg_dig_map = {
-                "seg_port": seg_port,
-                "dig_port": dig_port,
+                "dig_slots": dig_slots,
+                "seg_slots": seg_slots,
                 "seg_active_high": not bool(disp.get("segmentActiveLow", True)),
                 "dig_active_high": not bool(disp.get("digitActiveLow", True)),
-                "n_dig": int(disp.get("count", 4)) or 4,
-                "n_seg": 8,
+                "n_dig": max(int(disp.get("count", 4)) or 4, len(dig_pin_list)),
+                "n_seg": max(8, len(seg_pin_list)),
             }
 
         # Live peripheral injection/capture wiring (Phase 5).
@@ -439,6 +470,7 @@ class LiveController:
                  "temperature": (bus.get("device") or {}).get("temperatureC", 25.0)}
                 for bus in (profile.get("i2c") or {}).get("buses") or []
             ],
+            "sdram": next((m for m in board_models(entity) if m.get("kind") == "sdram"), None),
         }
 
         self.wrapper = build_live_wrapper(
@@ -482,11 +514,16 @@ class LiveController:
         self.last_frame = None
         self.frame_seq = 0  # increments for every completed frame
         self._pending_frames: List[dict] = []
+        # Adaptive low-latency frame budget: starts at 16k cycles (~3-10 ms)
+        # and tunes dynamically toward ~12 ms per frame so live key/DIP clicks
+        # never stall behind a huge 200k-cycle GHDL step.
+        self.adaptive_cycles = 16_000
+        self._step_started_at: Optional[float] = None
+        self._urgent_input = False
         # LCD/UART decode state
         self.lcd = self._empty_lcd()
         self.uart_buffers: Dict[str, List[tuple]] = {}
         self.uart_bytes: List[int] = []
-        self._pending_frames: List[dict] = []
 
     # -- board semantics ---------------------------------------------------
     def _empty_lcd(self) -> dict:
@@ -528,7 +565,7 @@ class LiveController:
                 if pin in self.sw_pins:
                     si = self.sw_pins.index(pin)
                     on = self.state["dip"][si]
-                    level = 1 if (on == self.switches_active_low) else 0
+                    level = (0 if on else 1) if self.switches_active_low else (1 if on else 0)
                     bits.append(level)
                     continue
                 bits.append(0)  # unbound input idles low (batch-TB default)
@@ -555,11 +592,37 @@ class LiveController:
             self.session.step(self.reset_cycles)
         self.state["reset"] = False
         self.push_inputs()
+        if self.combinational and self.reset_cycles <= 0:
+            self.session.step(1)
 
     # -- frame handling ----------------------------------------------------
     def _on_frame(self, frame: dict) -> None:
         self.last_frame = frame
         self.frame_seq += 1
+        # Adapt max-pace chunk size toward ~12 ms wall time per frame for
+        # snappy 60 Hz UI responsiveness and minimal key-to-LED latency.
+        if self._step_started_at is not None and self.pace == "max":
+            elapsed = time.perf_counter() - self._step_started_at
+            self._step_started_at = None
+            n_cyc = int(frame.get("cycles") or 0)
+            if elapsed > 0.0005 and n_cyc >= 4000:
+                target_s = 0.012
+                ratio = max(0.5, min(1.8, target_s / elapsed))
+                self.adaptive_cycles = max(2_000, min(120_000, int(self.adaptive_cycles * ratio)))
+        # Compute 7-segment full-scan refresh rate (Hz) from digit-select edges.
+        if "digEdges" in frame:
+            edges = int(frame.get("digEdges") or 0)
+            n_cyc = max(1, int(frame.get("cycles") or 1))
+            frame_s = n_cyc * self.clock_period_ns * 1e-9
+            coin = frame.get("coin") or []
+            active_digs = 0
+            for d in range(4):
+                if any(coin[d * 8 + s] > 0 for s in range(8) if d * 8 + s < len(coin)):
+                    active_digs += 1
+            if edges > 0 and frame_s > 0:
+                frame["scanHz"] = round((edges / max(1, active_digs)) / frame_s, 1)
+            else:
+                frame["scanHz"] = 0.0
         self._decode_lcd(frame)
         self._decode_uart(frame)
         self._accumulate_vga(frame)
@@ -652,29 +715,41 @@ class LiveController:
     # -- pacing ------------------------------------------------------------
     def cycles_for_tick(self, interval_s: float) -> int:
         """Cycles to advance this tick for the selected pace."""
+        if self.combinational:
+            return 0  # event-driven: combinational designs step on input changes
         if self.pace == "single":
             return 0  # single-step is user-triggered
+        if self._urgent_input:
+            self._urgent_input = False
+            if self.pace == "max":
+                return min(2_000, self.adaptive_cycles)
         if self.pace == "max":
-            return 200_000
+            self._step_started_at = time.perf_counter()
+            return self.adaptive_cycles
         hz = self.PACES.get(self.pace, 0)
         if hz <= 0:
             return 0
         return max(1, int(round(hz * interval_s)))
 
     def apply_channel_state(self, keys: List[bool], dip: List[bool],
-                            reset: bool, bounce: bool = False) -> int:
+                            reset: bool, bounce: bool = False,
+                            bounce_ms: float = 0.0) -> int:
         """Push the physical pin levels for the current channel state.
 
-        With ``bounce=True`` a changed channel injects a short deterministic
-        contact-chatter burst (cycle-domain, via 1-cycle steps) so HDL
-        debouncers can be exercised exactly like on a real board.  Default is
-        off — deterministic tests are unaffected.
+        With ``bounce=True`` a changed channel injects a deterministic
+        contact-chatter burst so HDL debouncers can be exercised like on a
+        real board.  ``bounce_ms > 0`` spreads chatter over realistic
+        millisecond durations (e.g. 2-5 ms at 50 MHz); ``bounce_ms == 0``
+        uses 1-cycle chatter steps for fast deterministic unit tests.
         """
         self.state["keys"] = list(keys) + self.state["keys"][len(keys):]
         self.state["dip"] = list(dip) + self.state["dip"][len(dip):]
         self.state["reset"] = bool(reset)
         levels = self._channel_levels()
         sent = 0
+        step_per_edge = 1
+        if bounce and bounce_ms > 0:
+            step_per_edge = max(1, min(100_000, int((bounce_ms * 1e6) / (5.0 * max(1.0, self.clock_period_ns)))))
         for port, bits in levels.items():
             idx = self.input_index.get(port)
             if idx is None:
@@ -687,16 +762,18 @@ class LiveController:
                         sent += 1
                     self._last_levels[key] = level
                     continue
-                # Deterministic chatter burst: alternate away/target for a few
-                # cycles, then settle. Each step is one clock cycle.
                 self._last_levels[key] = level
                 for k in range(5):
                     chatter = level if k in (1, 3) else (1 - level)
                     if self.session.set_bit(idx, bit, chatter):
                         sent += 1
-                    self.session.step(1)
+                    self.session.step(step_per_edge)
                 if self.session.set_bit(idx, bit, level):
                     sent += 1
+        if sent > 0:
+            self._urgent_input = True
+        if self.combinational and sent > 0:
+            self.session.step(1)
         return sent
 
     def set_pace(self, pace: str) -> None:
@@ -710,7 +787,7 @@ def build_live_controller(
     raw_sources: List[tuple],
     board_map: Any,
     profile: dict,
-    clock_port: str,
+    clock_port: Optional[str],
     clock_period_ns: float,
     reset_port: Optional[str],
     reset_cycles: int,

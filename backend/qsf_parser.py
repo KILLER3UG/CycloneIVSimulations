@@ -387,8 +387,16 @@ def parse_qsf(text: str) -> QsfResult:
         if line.lower().startswith(("set_", "define_global_assignment")):
             result.assignments += 1
 
-    # device / family checks against the fitted board (from the active profile)
-    if result.device and not device_pattern.match(result.device):
+    # device / family checks against the fitted board (from the active profile).
+    # Quartus's default wizard writes `set_global_assignment -name DEVICE AUTO`:
+    # treat AUTO as a warning targeting the active board's fitted chip rather
+    # than a hard compile failure.
+    if result.device and result.device.lower() == "auto":
+        result.warnings.append(_warn(
+            0,
+            f"the .qsf uses DEVICE AUTO; targeting the active board's fitted chip ({constraints['part']})",
+        ))
+    elif result.device and not device_pattern.match(result.device):
         result.errors.append(_error(
             0,
             f"device '{result.device}' does not match the fitted chip: the board carries "

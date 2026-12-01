@@ -249,7 +249,7 @@ def _eval_const_expr(text: str, generics: Dict[str, Any]) -> Optional[int]:
 
 def _resolve_type(port: Port, generics: Dict[str, Any]) -> Optional[str]:
     """Resolve generic-dependent vector ranges for the testbench signals."""
-    if not generics or port.type_name not in _VECTOR_TYPES:
+    if not generics or (port.type_name or "").lower() not in _VECTOR_TYPES:
         return None
     match = re.search(r"\((.*)\)\s*$", port.type_text or "")
     if not match:
@@ -265,7 +265,7 @@ def _resolve_type(port: Port, generics: Dict[str, Any]) -> Optional[str]:
 
 
 def _resolve_port_width(port: Port, generics: Dict[str, Any]) -> int:
-    if generics and port.type_name in _VECTOR_TYPES:
+    if generics and (port.type_name or "").lower() in _VECTOR_TYPES:
         match = re.search(r"\((.*)\)\s*$", port.type_text or "")
         if match:
             parts = re.split(r"\s+(downto|to)\s+", match.group(1), maxsplit=1, flags=re.IGNORECASE)
@@ -278,16 +278,19 @@ def _resolve_port_width(port: Port, generics: Dict[str, Any]) -> int:
 
 
 def _signal_declaration(port: Port, init: bool = False, type_text: Optional[str] = None) -> str:
+    lower_type = (port.type_name or "").lower()
     declaration_type = type_text or port.type_text or port.type_name
-    if type_text is None and port.type_name == "integer" and port.left is not None and port.right is not None:
+    if type_text is None and lower_type == "integer" and port.left is not None and port.right is not None:
         direction = "to" if not port.downto else "downto"
         declaration_type = f"integer range {port.left} {direction} {port.right}"
     declaration = f"signal {port.name} : {declaration_type}"
     if init:
-        if port.type_name == "integer":
+        if lower_type in ("integer", "natural", "positive"):
             declaration += " := 0"
-        elif port.type_name == "boolean":
+        elif lower_type == "boolean":
             declaration += " := false"
+        elif lower_type in _VECTOR_TYPES:
+            declaration += " := (others => '0')"
         elif (port.width or 1) == 1:
             declaration += " := '0'"
         else:
@@ -535,6 +538,21 @@ def generate_testbench(entity: Entity, config: TestbenchConfig,
             model_insts += [
                 f"    {ir_b} <= 'H';   -- IR receiver output idles high",
                 "    u_ir : entity work.ir_nec port map (ir => " + ir_b + ");",
+            ]
+        elif kind == "sdram":
+            dq_b = model["dq"] + "_bus"
+            model_decls += [f"    signal {dq_b} : std_logic_vector(15 downto 0) := (others => 'Z');"]
+            port_overrides[model["dq"].lower()] = dq_b
+            cke_expr = model["cke"] if model.get("cke") else "'1'"
+            ldqm_expr = model["ldqm"] if model.get("ldqm") else "'0'"
+            udqm_expr = model["udqm"] if model.get("udqm") else "'0'"
+            model_insts += [
+                "    u_sdram : entity work.hy57v641620 port map ("
+                f"clk => {model['clk']}, cke => {cke_expr}, "
+                f"cs_n => {model['cs_n']}, ras_n => {model['ras_n']}, "
+                f"cas_n => {model['cas_n']}, we_n => {model['we_n']}, "
+                f"ba => {model['ba']}, addr => {model['addr']}, "
+                f"ldqm => {ldqm_expr}, udqm => {udqm_expr}, dq => {dq_b});",
             ]
 
     for decl in model_decls:

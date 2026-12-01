@@ -53,6 +53,7 @@ from .device import BOARD
 from .ghdl_tool import GhdlNotFoundError
 from .live_session import LiveController, build_live_controller
 from .modelsim_tool import simulate_vho_with_modelsim
+from .qsf_parser import parse_qsf
 from .quartus_tool import (
     QuartusCompileRunner,
     launch_quartus_gui,
@@ -753,10 +754,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     live_tasks: list = []
     live_stop_requested = False
     live_loop = asyncio.get_running_loop()
+    live_wake = asyncio.Event()
 
     def _on_live_frame(frame: dict) -> None:
-        # reader thread → event loop
+        # reader thread → event loop (wake pace loop immediately: zero 33 ms gap)
         live_loop.call_soon_threadsafe(live_queue.put_nowait, dict(frame))
+        live_loop.call_soon_threadsafe(live_wake.set)
 
     def _on_live_exit(reason: str) -> None:
         # The GHDL process ended on its own (crash or clean finish): the pace
@@ -792,22 +795,27 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             logger.exception("live frame pump ended")
 
     async def _live_pace_loop() -> None:
-        interval = 1.0 / 30.0
         steps = 0
         try:
             while live is not None and live_session is not None and live_session.alive:
-                if live.pace != "single":
-                    cycles = live.cycles_for_tick(interval)
+                live_wake.clear()
+                is_max = live.pace == "max"
+                tick_s = 0.016 if is_max else (1.0 / 30.0)
+                if live.pace != "single" and not live.combinational:
                     # Flow control: wait for the previous step's frame before
-                    # queueing the next T command.  GHDL consumes steps slower
-                    # than the pace ticks; without this the stdin pipe fills
-                    # and the blocking write freezes the whole event loop.
-                    if cycles > 0 and live.frame_seq >= steps:
-                        live.session.step(cycles)
-                        steps += 1
-                        if os.environ.get("CYCLESIM_LIVE_DEBUG") and steps % 100 == 0:
-                            logger.info("live pace steps=%d", steps)
-                await asyncio.sleep(interval)
+                    # queueing the next T command.  Event-driven wakeups fire
+                    # immediately when a frame completes or a user clicks a key.
+                    if live.frame_seq >= steps:
+                        cycles = live.cycles_for_tick(tick_s)
+                        if cycles > 0:
+                            live.session.step(cycles)
+                            steps += 1
+                            if os.environ.get("CYCLESIM_LIVE_DEBUG") and steps % 100 == 0:
+                                logger.info("live pace steps=%d", steps)
+                try:
+                    await asyncio.wait_for(live_wake.wait(), timeout=tick_s)
+                except asyncio.TimeoutError:
+                    pass
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -855,22 +863,39 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             try:
                 nonlocal live_session
                 live_session = None  # re-set below on success
-                clock = detect_clock(entity)
+                qsf_text = message.get("qsf")
+                qsf_pins = None
+                bit_pins = None
+                if qsf_text:
+                    parsed_qsf = parse_qsf(str(qsf_text))
+                    qsf_pins = parsed_qsf.pins
+                    bit_pins = parsed_qsf.bit_pins
+                strict_pins = bool(message.get("strictPins", message.get("strict_pins", False)))
+                board_map = map_board(entity, qsf_pins, strict_pins=strict_pins, bit_pins=bit_pins)
+
+                clock = None
                 if message.get("clockPort"):
-                    clock = next((p for p in entity.ports if p.name == message["clockPort"]), clock)
-                if clock is None:
-                    await websocket.send_json({"type": "live_error",
-                                               "message": "no clock input detected — live mode needs a clock"})
-                    return
+                    clock = next((p for p in entity.ports if p.name == message["clockPort"]), None)
+                if clock is None and board_map.clock:
+                    clock = next((p for p in entity.ports if p.name == board_map.clock), None)
+                if clock is None and not strict_pins:
+                    clock = detect_clock(entity)
+
                 reset = detect_reset(entity)
-                reset_port = message.get("resetPort") or (reset[0].name if reset else None)
-                reset_active_high = bool(message.get("resetActiveHigh",
-                                                     reset[1] if reset else True))
+                reset_port = (
+                    message.get("resetPort")
+                    or board_map.reset
+                    or (reset[0].name if reset else None)
+                )
+                default_rst_high = board_map.reset_active_high if board_map.reset else (reset[1] if reset else True)
+                reset_active_high = bool(message.get("resetActiveHigh", default_rst_high))
+                default_clock_ns = 1e9 / float(BOARD.get("clockHz") or 50_000_000)
+                clock_period_ns = float(message.get("clockPeriod") or default_clock_ns)
                 controller, translated = build_live_controller(
                     simulator.ghdl.executable, entity, sources_in,
-                    map_board(entity), BOARD, clock.name,
-                    float(message.get("clockPeriod", 10.0) or 10.0),
-                    reset_port, int(message.get("resetCycles", 2) or 0),
+                    board_map, BOARD, clock.name if clock else None,
+                    clock_period_ns,
+                    reset_port, int(message.get("resetCycles", 2 if clock else 0) or 0),
                     reset_active_high,
                     on_frame=_on_live_frame, on_exit=_on_live_exit,
                 )
@@ -888,8 +913,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await websocket.send_json({
                     "type": "live_ready",
                     "entity": entity.name,
-                    "clockPort": clock.name,
+                    "clockPort": clock.name if clock else None,
+                    "combinational": clock is None,
                     "clockPeriodNs": controller.clock_period_ns,
+                    "board": board_map.as_dict(),
                     "inputs": controller.wrapper["inputs"],
                     "outputs": controller.wrapper["outputs"],
                     "pace": controller.pace,
@@ -904,15 +931,19 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 return
             keys = message.get("keys") or []
             dip = message.get("dip") or []
+            bounce_ms = float(message.get("bounceMs", 0.0) or 0.0)
             live.apply_channel_state([bool(k) for k in keys], [bool(d) for d in dip],
                                      bool(message.get("reset", False)),
-                                     bounce=bool(message.get("bounce", False)))
+                                     bounce=bool(message.get("bounce", False)),
+                                     bounce_ms=bounce_ms)
+            live_wake.set()
             return
         if kind == "live_pace":
             if live is None:
                 await websocket.send_json({"type": "live_error", "message": "live_start first"})
                 return
             live.set_pace(str(message.get("pace", "max")))
+            live_wake.set()
             await websocket.send_json({"type": "live_pace", "pace": live.pace})
             return
         if kind == "live_step":

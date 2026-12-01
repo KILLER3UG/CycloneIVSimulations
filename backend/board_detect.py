@@ -104,6 +104,35 @@ def board_models(entity) -> List[Dict[str, Any]]:
                        "command": infrared.get("necCommand", 0x01),
                        "address": infrared.get("necAddress", 0x00)})
 
+    # 64-Mbit SDRAM (HY57V641620) — attach when a design exposes the core
+    # SDRAM bus (CLK, CS_N, RAS_N, CAS_N, WE_N, BA, A/ADDR, DQ).
+    sd_clk = _find(ports, ["SDRAM_CLK", "DRAM_CLK", "SD_CLK"])
+    sd_cs = _find(ports, ["SDRAM_CS_N", "SDRAM_CS", "DRAM_CS_N", "SD_CS_N"])
+    sd_ras = _find(ports, ["SDRAM_RAS_N", "SDRAM_RAS", "DRAM_RAS_N", "SD_RAS_N"])
+    sd_cas = _find(ports, ["SDRAM_CAS_N", "SDRAM_CAS", "DRAM_CAS_N", "SD_CAS_N"])
+    sd_we = _find(ports, ["SDRAM_WE_N", "SDRAM_WE", "DRAM_WE_N", "SD_WE_N"])
+    sd_ba = _find(ports, ["SDRAM_BA", "SDRAM_BS", "DRAM_BA", "SD_BA"])
+    sd_addr = _find(ports, ["SDRAM_ADDR", "SDRAM_A", "DRAM_ADDR", "SD_ADDR"])
+    sd_dq = _find(ports, ["SDRAM_DQ", "DRAM_DQ", "SD_DQ"])
+    if BOARD.get("sdram") and all((sd_clk, sd_cs, sd_ras, sd_cas, sd_we, sd_ba, sd_addr, sd_dq)):
+        sd_cke = _find(ports, ["SDRAM_CKE", "DRAM_CKE", "SD_CKE"])
+        sd_ldqm = _find(ports, ["SDRAM_LDQM", "DRAM_LDQM", "SD_LDQM"])
+        sd_udqm = _find(ports, ["SDRAM_UDQM", "DRAM_UDQM", "SD_UDQM"])
+        models.append({
+            "kind": "sdram",
+            "clk": sd_clk["name"],
+            "cke": sd_cke["name"] if sd_cke else None,
+            "cs_n": sd_cs["name"],
+            "ras_n": sd_ras["name"],
+            "cas_n": sd_cas["name"],
+            "we_n": sd_we["name"],
+            "ba": sd_ba["name"],
+            "addr": sd_addr["name"],
+            "ldqm": sd_ldqm["name"] if sd_ldqm else None,
+            "udqm": sd_udqm["name"] if sd_udqm else None,
+            "dq": sd_dq["name"],
+        })
+
     return models
 
 
@@ -124,6 +153,8 @@ def model_files(models: List[Dict[str, Any]]) -> List[str]:
         files += [f"{base}/ir_nec.vhd"]
     if "altpll" in kinds:
         files += [f"{base}/altpll.vhd"]
+    if "sdram" in kinds:
+        files += [f"{base}/hy57v641620.vhd"]
     return files
 
 

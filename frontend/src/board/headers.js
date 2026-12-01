@@ -10,28 +10,43 @@ import { createCanvas, canvasTexture } from "./util.js";
 const PXMM = 12;
 const RAIL_COLOR = { GND: "#9fb0bd", "3V3": "#ff9d5c", "5V": "#ff5c5c" };
 
+function compactHeaderText(entry) {
+    if (!entry) return "";
+    if (entry.rail === "3V3") return "3.3V";
+    if (entry.rail === "5V") return "5V";
+    if (entry.rail === "GND") return "GND";
+    if (entry.pinId) {
+        const m = String(entry.pinId).match(/^PIN_(\d+)$/i);
+        if (m) return m[1];
+    }
+    return String(entry.label || "").replace(/\[|\]/g, "");
+}
+
 function labelCanvas(header, sideEntries, lengthMm) {
     const w = Math.ceil(lengthMm * PXMM);
-    const h = 110;
+    const h = 48;
     const canvas = createCanvas(w, h);
     const ctx = canvas.getContext("2d");
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const n = sideEntries.length;
+    const cellW = w / Math.max(1, n);
     sideEntries.forEach((e, i) => {
-        if (!e || !e.label) return;
-        const x = (i + 0.5) * (w / n);
+        const text = compactHeaderText(e);
+        if (!text) return;
+        const x = (i + 0.5) * cellW;
         ctx.save();
         ctx.translate(x, h / 2);
+        // Real RZ-EasyFPGA PCB prints crisp white-bordered silkscreen cells
+        // with compact pin numbers (e.g. 84..106, 110..144, GND, 3.3V, 5V).
+        const boxW = Math.max(14, cellW - 2);
+        ctx.strokeStyle = "rgba(220,228,234,0.55)";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(-boxW / 2, -13, boxW, 26);
         ctx.fillStyle = e.rail ? (RAIL_COLOR[e.rail] || "#fff") : "rgba(238,244,248,0.95)";
-        ctx.font = `600 26px "Segoe UI", "Microsoft YaHei", Arial, sans-serif`;
-        const label = String(e.label).replace(/\[|\]/g, "");
-        // rotate long labels to fit vertically-ish (still readable from south)
-        if (label.length > 4) {
-            ctx.rotate(-Math.PI / 2);
-            ctx.font = `600 22px "Segoe UI", "Microsoft YaHei", Arial, sans-serif`;
-        }
-        ctx.fillText(label, 0, 0);
+        const fontPx = text.length > 3 ? 11 : text.length === 3 ? 13 : 15;
+        ctx.font = `700 ${fontPx}px "Segoe UI", Arial, sans-serif`;
+        ctx.fillText(text, 0, 1);
         ctx.restore();
     });
     return canvasTexture(canvas, { anisotropy: 6 });
@@ -132,7 +147,7 @@ export function buildHeaders(mats, headerLayouts = {}) {
                 if (!entries.some((e) => e && e.label)) continue;
                 const tex = labelCanvas(def, entries, lengthMm);
                 const plane = new THREE.Mesh(
-                    new THREE.PlaneGeometry(lengthMm, 9.2),
+                    new THREE.PlaneGeometry(lengthMm, 3.6),
                     new THREE.MeshBasicMaterial({
                         map: tex, transparent: true, depthWrite: false, toneMapped: false,
                         side: THREE.DoubleSide,
@@ -141,12 +156,13 @@ export function buildHeaders(mats, headerLayouts = {}) {
                 const holder = new THREE.Group();
                 if (!alongX) holder.rotation.y = -Math.PI / 2;
                 plane.rotation.x = -Math.PI / 2;
-                const off = (alongX ? size[1] : size[0]) / 2 + 2.4;
+                const off = (alongX ? size[1] : size[0]) / 2 + 2.2;
                 plane.position.set(0, 0.05, sideSign * off);
+                // Keep both sides upright (previous sideSign > 0 Math.PI flip
+                // rendered south-edge labels upside-down, e.g. "3.3V" -> "EVE").
+                plane.rotation.z = 0;
                 holder.add(plane);
                 holder.position.set(hx, BOARD_TOP + 0.06, hz);
-                // rotate the label text 180° so it reads from the south edge
-                plane.rotation.z = sideSign > 0 ? Math.PI : 0;
                 group.add(holder);
             }
         }

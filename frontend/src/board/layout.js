@@ -72,7 +72,7 @@ export const LAYOUT = [
         marking: ["ALTERA", "Cyclone IV", "EP4CE6E22C8N"], color: "chip",
         label: "U5", source: "photo + board_spec", status: "ASSUMED (identity CONFIRMED)",
     }),
-    row("P1", KIND.HEADER, [47, 33], [48.3, 5.8], {
+    row("P1", KIND.HEADER, [47, 36], [48.3, 5.8], {
         rows: 2, cols: 19, pitch: 2.54, axis: "x", color: "yellow",
         label: "P1", source: "photo + board_spec", status: "ASSUMED (size CONFIRMED)",
     }),
@@ -80,147 +80,135 @@ export const LAYOUT = [
         rows: 2, cols: 22, pitch: 2.54, axis: "x", color: "yellow",
         label: "P2", source: "photo + board_spec", status: "ASSUMED (size CONFIRMED)",
     }),
-    row("P3", KIND.HEADER, [75, 56], [5.0, 25.2], {
+    row("P3", KIND.HEADER, [75, 57], [5.0, 25.2], {
         rows: 2, cols: 10, pitch: 2.54, axis: "y", color: "yellow",
         label: "P3", source: "photo + board_spec", status: "ASSUMED (size CONFIRMED)",
     }),
-    row("DISP1", KIND.DISPLAY, [94, 10], [30, 16], {
+    row("DISP1", KIND.DISPLAY, [93, 15.5], [30, 14.5], {
         digits: 4, segmentsPerDigit: 8, color: "dark",
         label: "DISP1", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("RW", KIND.TRIMMER, [114, 19], [8.7, 12.1], {
+    row("RW", KIND.TRIMMER, [112.5, 15.5], [7.5, 9.5], {
         color: "blue", label: "RW (10k contrast)", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("LCD1", KIND.LCD_SOCKET, [61, 1], [54.3, 8.7], {
+    row("LCD1", KIND.LCD_SOCKET, [59, 5.2], [52.0, 5.2], {
         pins: 20, overhang: "top", color: "black",
         label: "LCD", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("PS2", KIND.PS2, [132, 14], [17.6, 19.1], {
-        mount: "right-edge", overhang: 8, color: "silver",
+    row("PS2", KIND.PS2, [129, 17], [13.5, 14.0], {
+        mount: "right-edge", overhang: 5, color: "silver",
         label: "PS", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("DB9", KIND.DB9, [133, 44], [33, 25], {
-        mount: "right-edge", overhang: 8, color: "black",
+    row("DB9", KIND.DB9, [129.5, 46], [15.0, 30.8], {
+        mount: "right-edge", overhang: 7, color: "black",
         label: "RS232", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("VGA", KIND.VGA, [129, 85], [38, 29], {
-        mount: "right-edge", overhang: 8, color: "blue",
+    row("VGA", KIND.VGA, [129.5, 76.5], [15.0, 30.8], {
+        mount: "right-edge", overhang: 7, color: "blue",
         label: "VGA", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("SW1", KIND.POWER_SWITCH, [11, 1], [9.4, 11], {
+    row("SW1", KIND.POWER_SWITCH, [14.5, 6.5], [8.5, 8.5], {
         color: "red", label: "Power switch", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("J1", KIND.DC_JACK, [3, 1], [11, 11.8], {
+    row("J1", KIND.DC_JACK, [6.5, 17.5], [11, 9.5], {
         color: "black", label: "5V socket", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("USB1", KIND.USB_B, [27, 1], [15, 16.3], {
+    row("USB1", KIND.USB_B, [27, 7.5], [12.5, 15.0], {
         color: "silver", label: "USB供电 (power only)", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("U1", KIND.REGULATOR, [21, 21], [6.5, 7], {
+    row("U1", KIND.REGULATOR, [13, 27.5], [6.5, 7], {
         package: "SOT-223", marking: "1117-3.3", color: "chip",
         label: "U1", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("U2", KIND.REGULATOR, [30, 21], [6.5, 7], {
+    row("U2", KIND.REGULATOR, [25.5, 27.5], [6.5, 7], {
         package: "SOT-223", marking: "1117-1.2", color: "chip",
         label: "U2", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("U3", KIND.REGULATOR, [39, 21], [6.5, 7], {
+    row("U3", KIND.REGULATOR, [38, 27.5], [6.5, 7], {
         package: "SOT-223", marking: "1117-2.5", color: "chip",
         label: "U3", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("U4", KIND.IC, [112, 45], [10.3, 7.5], {
+    row("U4", KIND.IC, [111, 46], [10.3, 7.5], {
         package: "SOIC-16", marking: "SP3232", fn: "uart", color: "chip",
         label: "U4", source: "photo + board_spec", status: S.DS + " (MAX3232E pin-compatible)",
     }),
-    row("U6", KIND.IC, [60, 92], [22.2, 11.8], {
+    row("U6", KIND.IC, [52, 92.5], [22.2, 11.8], {
         package: "TSOP-II-54", marking: "HY57V641620", fn: "sdram", color: "chip",
         label: "U6", source: "photo + board_spec", status: S.DS,
     }),
-    row("U7", KIND.IC, [22, 52], [10.3, 7.5], {
+    row("U7", KIND.IC, [23, 50], [10.3, 7.5], {
         package: "SOIC-16", marking: "EPCS16", fn: "config-flash", color: "chip",
         label: "U7", source: "photo + board_spec", status: S.DS + " (M25P16-compatible footprint)",
     }),
-    row("U8", KIND.IC, [87, 51], [5.2, 7.5], {
+    row("U8", KIND.IC, [87.5, 58.5], [5.2, 7.5], {
         package: "SOIC-8", marking: "AT24C08", fn: "i2c-eeprom", color: "chip",
         label: "U8", source: "photo + board_spec", status: S.DS,
     }),
-    row("U9", KIND.IC, [115, 51], [5.2, 7.5], {
+    row("U9", KIND.IC, [110.5, 58.5], [5.2, 7.5], {
         package: "SOIC-8", marking: "LM75A", fn: "i2c-temp", color: "chip",
         label: "U9", source: "photo + board_spec", status: S.DS,
     }),
-    row("U10", KIND.IR, [124, 97], [10, 5], {
+    row("U10", KIND.IR, [122.5, 96], [8.5, 5.2], {
         pins: 3, color: "black", label: "U10", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("X1", KIND.OSCILLATOR, [23, 65], [13.1, 7.9], {
+    row("X1", KIND.OSCILLATOR, [24, 64.5], [11.5, 7.5], {
         marking: "50.000", color: "silver", label: "X1", source: "photo + board_spec",
         status: "ASSUMED (marking CONFIRMED)",
     }),
-    row("SP1", KIND.BUZZER, [97, 60], [15, 15], {
-        dia: 15, h: 9, color: "black", label: "SP", source: "photo + board_spec", status: "ASSUMED",
+    row("SP1", KIND.BUZZER, [96, 46.5], [13.5, 13.5], {
+        dia: 13.5, h: 8.5, color: "black", label: "SP", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("SW2", KIND.DIP, [92, 71], [12.6, 11], {
+    row("SW2", KIND.DIP, [92.5, 72], [12.6, 10.6], {
         positions: 4, color: "red", label: "SW (ON DIP)", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("RESET", KIND.RESET_KEY, [8, 88], [7, 8.7], {
+    row("RESET", KIND.RESET_KEY, [9, 90], [7, 7.5], {
         color: "black", label: "RESET", source: "photo + board_spec", status: "ASSUMED",
     }),
-    // Key positions re-measured on Foto_Rz-EasyFPGA_A2.2.jpg (vp_bottom crop):
-    // the row spans x ≈ 92.5…115 mm at ≈7.3 mm pitch — parts.md's 109…146 put
-    // S3/S4 off the 132 mm board. Sizes ≈ tact 6×6 + metal shell ≈ 8 × 9.
-    row("S1", KIND.BUTTON, [93, 91], [8, 9], {
+    // Four tactile keys S1–S4 along bottom-right edge (matching Foto_Rz-EasyFPGA_A2.2.jpg),
+    // cleanly separated from both the LED row on the left and U10/VGA on the right.
+    row("S1", KIND.BUTTON, [89.5, 94.5], [7.2, 7.2], {
         color: "black", label: "S1", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("S2", KIND.BUTTON, [101, 91], [8, 9], {
+    row("S2", KIND.BUTTON, [97.5, 94.5], [7.2, 7.2], {
         color: "black", label: "S2", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("S3", KIND.BUTTON, [109, 91], [8, 9], {
+    row("S3", KIND.BUTTON, [105.5, 94.5], [7.2, 7.2], {
         color: "black", label: "S3", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("S4", KIND.BUTTON, [117, 91], [8, 9], {
+    row("S4", KIND.BUTTON, [113.5, 94.5], [7.2, 7.2], {
         color: "black", label: "S4", source: "photo + board_spec", status: "ASSUMED",
     }),
-    // LED row measured at x ≈ 73…83 mm (packed 0805s, ≈3.2 mm pitch), left of S1.
-    row("LED1", KIND.LED, [73.5, 89], [2, 1.6], {
+    // LED row (LED1–LED4): white SMD carrier housings between U6 SDRAM and S1.
+    row("LED1", KIND.LED, [70.5, 93], [2.4, 3.2], {
         color: "white", label: "LED1", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("LED2", KIND.LED, [76.7, 89], [2, 1.6], {
+    row("LED2", KIND.LED, [74.0, 93], [2.4, 3.2], {
         color: "white", label: "LED2", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("LED3", KIND.LED, [79.9, 89], [2, 1.6], {
+    row("LED3", KIND.LED, [77.5, 93], [2.4, 3.2], {
         color: "white", label: "LED3", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("LED4", KIND.LED, [83.1, 89], [2, 1.6], {
+    row("LED4", KIND.LED, [81.0, 93], [2.4, 3.2], {
         color: "white", label: "LED4", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("JTAG", KIND.BOXED_HEADER, [11, 94], [25.4, 10.2], {
+    row("JTAG", KIND.BOXED_HEADER, [8.5, 72], [20.5, 9.2], {
         rows: 2, cols: 5, pitch: 2.54, axis: "y", signals: ["TCK", "TDO", "TMS", "TDI"],
         color: "black", label: "JTAG", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("AS", KIND.BOXED_HEADER, [11, 61], [25.4, 10.2], {
+    row("AS", KIND.BOXED_HEADER, [8.5, 48.5], [20.5, 9.2], {
         rows: 2, cols: 5, pitch: 2.54, axis: "y",
         signals: ["DCLK", "CONF_DONE", "nCONFIG", "DATA", "ASDI", "nCE", "nCSO"],
         color: "black", label: "AS", source: "photo + board_spec", status: "ASSUMED",
     }),
-    row("MP", KIND.STANDOFF, [[1, 0], [131, 1], [1, 101], [132, 101]], [8, 8], {
-        dia: 8, h: 11, color: "brass", label: "M3 standoff ×4",
+    row("MP", KIND.STANDOFF, [[5.5, 4.5], [130.5, 4.5], [5.5, 101.5], [130.5, 101.5]], [8, 8], {
+        dia: 7, h: 10, color: "brass", label: "M3 standoff ×4",
         source: "photo (board_v3 shows case)", status: "ASSUMED",
     }),
 ];
 
-// ---------------------------------------------------------------------------
-// Electrolytic capacitors (parts.md table 2)
-// ---------------------------------------------------------------------------
-LAYOUT.push(
-    row("C_E1", KIND.ELECTROLYTIC, [49, 6], [6.6, 6.6], {
-        dia: 6.6, h: 11.8, color: "electrolytic", label: "C_E1", source: "photo", status: "ASSUMED (visible)",
-    }),
-    row("C_E2", KIND.ELECTROLYTIC, [61, 22], [4, 4], {
-        dia: 4, h: 7, color: "electrolytic", label: "C_E2 (2.5V rail)", source: "photo", status: "ASSUMED (visible)",
-    }),
-    row("C_E3", KIND.ELECTROLYTIC, [12, 11], [6, 6], {
-        dia: 6, h: 11, color: "electrolytic", label: "C_E3", source: "seed", status: "ASSUMED (not clearly resolved)",
-    }),
-);
+// Note: The physical RZ-EasyFPGA A2.1/A2.2 PCB has NO through-hole electrolytic
+// cans — rail decoupling uses yellow SMD tantalum capacitors (C2/C4/C6/C7/C8)
+// mounted beside U1–U3 (verified against Foto_Rz-EasyFPGA_A2.2.jpg and board_v3.jpg).
 
 // ---------------------------------------------------------------------------
 // Resistor / capacitor clusters (parts.md table 3). `items` lists the parts in
@@ -230,24 +218,24 @@ const cluster = (id, pos, items, label, status = "ASSUMED") =>
     row(id, KIND.PASSIVES, pos, [0, 0], { items, label, source: "photo + board_spec", status });
 
 LAYOUT.push(
-    cluster("R30_33", [78, 96], [{ t: "R", n: 4, size: "0805" }], "R30 R31 R32 R33"),
-    cluster("R34_37", [93, 83], [{ t: "R", n: 4, size: "0805" }], "R34 R35 R36 R37"),
-    cluster("R38_45", [104, 82], [{ t: "R", n: 8, size: "0805" }], "R38…R45"),
-    cluster("Q1_4", [74, 10], [{ t: "Q", n: 4, size: "SOT-23", marking: "8550" }], "Q1…Q4 (+R46…R49 bases)"),
-    cluster("R50_57", [94, 22], [{ t: "R", n: 8, size: "0805" }], "R50…R57"),
-    cluster("R12_16", [109, 73], [{ t: "R", n: 5, size: "0805" }], "R12…R16"),
-    cluster("R17_19", [83, 71], [{ t: "R", n: 3, size: "0805" }], "R17 R18 R19"),
-    cluster("R21_24", [122, 27], [{ t: "R", n: 4, size: "0805" }], "R21…R24"),
-    cluster("R25_28", [101, 51], [{ t: "R", n: 4, size: "0805" }], "R25…R28"),
-    cluster("R1_D1", [15, 11], [{ t: "R", n: 1, size: "0805" }, { t: "LED", n: 1, size: "0805" }], "R1, D1"),
-    cluster("R2_C10", [20, 86], [{ t: "R", n: 1, size: "0805" }, { t: "C", n: 1, size: "0805" }], "R2, C10"),
-    cluster("R7_R11", [13, 45], [{ t: "R", n: 2, size: "0805" }], "R7, R11"),
-    cluster("R8_10", [14, 70], [{ t: "R", n: 3, size: "0805" }], "R8 R9 R10"),
-    cluster("R3_6", [33, 62], [{ t: "R", n: 4, size: "0805" }], "R3…R6"),
-    cluster("C41_44", [106, 55], [{ t: "C", n: 4, size: "0805" }], "C41…C44"),
-    cluster("C2_8", [29, 21], [{ t: "T", n: 5, size: "tantalum" }], "C2/C4/C6/C7/C8"),
-    cluster("FB1_2", [37, 73], [{ t: "R", n: 2, size: "0805" }, { t: "C", n: 2, size: "0805" }], "FB1 FB2 C11 C13"),
-    cluster("C9", [24, 67], [{ t: "C", n: 1, size: "0805" }], "C9"),
+    cluster("R30_33", [75.8, 99], [{ t: "R", n: 4, size: "0805" }], "R30 R31 R32 R33"),
+    cluster("R34_37", [92.5, 83.5], [{ t: "R", n: 4, size: "0805" }], "R34 R35 R36 R37"),
+    cluster("R38_45", [105.5, 83.5], [{ t: "R", n: 8, size: "0805" }], "R38…R45"),
+    cluster("Q1_4", [72, 16], [{ t: "Q", n: 4, size: "SOT-23", marking: "8550" }], "Q1…Q4 (+R46…R49 bases)"),
+    cluster("R50_57", [93, 25.5], [{ t: "R", n: 8, size: "0805" }], "R50…R57"),
+    cluster("R12_16", [112.5, 73.5], [{ t: "R", n: 5, size: "0805" }], "R12…R16"),
+    cluster("R17_19", [84.5, 45.5], [{ t: "R", n: 3, size: "0805" }], "R17 R18 R19"),
+    cluster("R21_24", [119.5, 25.5], [{ t: "R", n: 4, size: "0805" }], "R21…R24"),
+    cluster("R25_28", [99, 58.5], [{ t: "R", n: 4, size: "0805" }], "R25…R28"),
+    cluster("R1_D1", [20, 17.5], [{ t: "R", n: 1, size: "0805" }, { t: "LED", n: 1, size: "0805" }], "R1, D1"),
+    cluster("R2_C10", [19.5, 90], [{ t: "R", n: 1, size: "0805" }, { t: "C", n: 1, size: "0805" }], "R2, C10"),
+    cluster("R7_R11", [18, 45], [{ t: "R", n: 2, size: "0805" }], "R7, R11"),
+    cluster("R8_10", [18, 70], [{ t: "R", n: 3, size: "0805" }], "R8 R9 R10"),
+    cluster("R3_6", [33.5, 58], [{ t: "R", n: 4, size: "0805" }], "R3…R6"),
+    cluster("C41_44", [111, 39], [{ t: "C", n: 4, size: "0805" }], "C41…C44"),
+    cluster("C2_8", [31, 27.5], [{ t: "T", n: 5, size: "tantalum" }], "C2/C4/C6/C7/C8"),
+    cluster("FB1_2", [36, 70], [{ t: "R", n: 2, size: "0805" }, { t: "C", n: 2, size: "0805" }], "FB1 FB2 C11 C13"),
+    cluster("C9", [24, 70.5], [{ t: "C", n: 1, size: "0805" }], "C9"),
 );
 
 // ---------------------------------------------------------------------------

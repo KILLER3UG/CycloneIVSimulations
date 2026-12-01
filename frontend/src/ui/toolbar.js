@@ -148,6 +148,16 @@ export function createToolbar(root, h) {
         if (sel && pace) sel.value = String(pace);
         const speed = document.getElementById("tb-live-speed");
         if (speed) speed.textContent = speedText || "\u2014";
+        // Deeds-style step UX: keep Step +1 enabled whenever live mode is active
+        const stepBtn = document.querySelector('#sim-bar [data-act="step"]');
+        if (stepBtn && visible) stepBtn.disabled = false;
+    }
+
+    function pulseClockDot() {
+        const dot = document.getElementById("tb-live-dot");
+        if (!dot) return;
+        dot.dataset.beat = dot.dataset.beat === "1" ? "0" : "1";
+        dot.style.opacity = dot.dataset.beat === "1" ? "1" : "0.45";
     }
 
     function setLiveSpeed(speedText) {
@@ -195,6 +205,6 @@ export function createToolbar(root, h) {
 
     return {
         setStatus, setStep, setPower, setRunning, setTheme, setVersion,
-        setExamples, setProjectLabel, setBoards, setActiveBoard, setAudio, setLive, setLiveSpeed, root,
+        setExamples, setProjectLabel, setBoards, setActiveBoard, setAudio, setLive, setLiveSpeed, pulseClockDot, root,
     };
 }

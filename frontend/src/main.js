@@ -215,7 +215,20 @@ function initBoard() {
             onPowerToggle: togglePower,
             onDipToggle: toggleDip,
             onKeyPress: (index, down) => setPhysicalKeyPressed(index, down),
-            onResetPress: (down) => { if (down) pressBoardReset(); },
+            onResetPress: (down) => {
+                if (S.liveActive) {
+                    S.liveResetPending = !!down;
+                    safeCall(() => session?.liveInput?.({
+                        keys: (S.keyState || []).map(Boolean),
+                        dip: (S.dipState || []).map(Boolean),
+                        reset: !!down,
+                        bounce: !!S.bounceEnabled,
+                        bounceMs: S.bounceEnabled ? 2.0 : 0,
+                    }));
+                } else if (down) {
+                    pressBoardReset();
+                }
+            },
             onProbe: addProbe,
             getPinValue,
         });
@@ -346,6 +359,7 @@ function handleChannelChange(changedKind, idx, newVal, prevVal) {
             dip: (S.dipState || []).map(Boolean),
             reset: !!S.liveResetPending,
             bounce: !!S.bounceEnabled,
+            bounceMs: S.bounceEnabled ? 2.0 : 0,
         }));
         return;
     }
@@ -1804,7 +1818,7 @@ function handleSimReady(msg) {
         S.compileBoard = { ...(S.compileBoard || {}), ...msg.board };
         syncLivePinBindings();
         safeCall(() => board?.setDesign?.(S.compileBoard));
-        safeCall(() => board?.setLiveMap?.(S.compileBoard));
+        safeCall(() => board?.setLiveMap?.(S.compileBoard, S.clockPeriodNs));
     }
     if (msg.entity) { S.entity = msg.entity; editor.setEntity(msg.entity); }
     bottom.wave.setSignals(S.signals);
@@ -1879,10 +1893,36 @@ function handleSessionMessage(msg) {
             S.livePace = msg.pace || "max";
             S.liveCyclesTotal = 0;
             S.liveFrames = 0;
+            if (msg.clockPeriodNs) S.clockPeriodNs = Number(msg.clockPeriodNs) || S.clockPeriodNs;
+            if (msg.board) {
+                S.compileBoard = { ...(S.compileBoard || {}), ...msg.board };
+                safeCall(() => board?.setDesign?.(S.compileBoard));
+            }
+            safeCall(() => board?.setLiveMap?.(S.compileBoard, S.clockPeriodNs));
             safeCall(() => board?.setRunning?.(true));
-            toolbar.setLive(true, S.livePace, "live");
+            if (S.entity?.ports?.length && !(S.signals || []).length) {
+                const liveSigs = S.entity.ports.map((p) => ({
+                    name: p.name, width: p.width || 1, direction: p.direction || "out",
+                }));
+                S.signals = liveSigs;
+                safeCall(() => bottom?.wave?.setSignals?.(liveSigs));
+            }
+            if ((S.keyState || []).some(Boolean) || (S.dipState || []).some(Boolean)) {
+                safeCall(() => session?.liveInput?.({
+                    keys: (S.keyState || []).map(Boolean),
+                    dip: (S.dipState || []).map(Boolean),
+                    reset: !!S.liveResetPending,
+                    bounce: false,
+                }));
+            }
+            toolbar.setLive(true, S.livePace, msg.combinational ? "combinational" : "live");
             setStatus("live");
-            log("Live co-simulation running — press keys / flip DIPs on the board", "ok");
+            log(
+                msg.combinational
+                    ? "Live co-simulation running (combinational) — press keys / flip DIPs on the board"
+                    : "Live co-simulation running — press keys / flip DIPs on the board",
+                "ok",
+            );
             break;
         case "live_frame":
             handleLiveFrame(msg);
@@ -2012,6 +2052,8 @@ function startLiveMode() {
         vhdl: payload.vhdl,
         files: payload.files,
         top: payload.top,
+        qsf: payload.qsf,
+        strictPins: payload.strictPins,
         clockPeriod: payload.clockPeriod || S.clockPeriodNs,
         resetCycles: payload.resetCycles ?? 2,
         resetActiveHigh: payload.resetActiveHigh ?? true,
@@ -2037,7 +2079,16 @@ function handleLiveFrame(msg) {
     S.liveFrames += 1;
     S.liveCyclesTotal += Number(msg.cycles) || 0;
     S.simTimeNs = Number(msg.timeNs) || S.simTimeNs;
-    if (msg.values) S.liveValues = msg.values;
+    if (msg.values) {
+        S.liveValues = msg.values;
+        // Stream live frame into the rolling waveform viewer (Deeds Animation + Timing link)
+        safeCall(() => bottom?.wave?.appendLiveCycle?.({
+            cycle: S.liveCyclesTotal,
+            time: S.simTimeNs,
+            values: { ...msg.values },
+        }, 512));
+    }
+    safeCall(() => toolbar?.pulseClockDot?.());
     safeCall(() => board?.applyLiveFrame?.(msg));
     // Live peripheral panels: decoded UART bytes + the VGA framebuffer.
     if (msg.uartBytes?.length) {
@@ -2069,7 +2120,7 @@ function handleLiveFrame(msg) {
     if (bz && bz.toggles > 1 && canPlayBuzzer()) {
         if (!S._bzFreqWin) S._bzFreqWin = createBuzzerFreqWindow();
         const freq = accumulateBuzzerFreq(
-            S._bzFreqWin, bz.toggles, Math.max(1, msg.cycles), S.clockPeriodNs || 10);
+            S._bzFreqWin, bz.toggles, Math.max(1, msg.cycles), S.clockPeriodNs || 20);
         const duty = Math.min(1, Math.max(0, (bz.activeCycles || 0) / Math.max(1, msg.cycles)));
         S.buzzer = { tone: true, frequency: Math.round(freq), duty, activeLow: true };
         driveBuzzer(true, Math.min(20000, Math.max(20, freq)), duty);

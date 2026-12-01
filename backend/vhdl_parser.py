@@ -517,9 +517,10 @@ class VHDLParser:
             left, right, downto = _parse_range_text(text)
             type_text += "(" + text + ")"
 
-        if type_name in _VECTOR_TYPES and left is not None and right is not None:
+        lower_type = type_name.lower()
+        if lower_type in _VECTOR_TYPES and left is not None and right is not None:
             width = abs(left - right) + 1
-        elif type_name in _STD_TYPES:
+        elif lower_type in _STD_TYPES:
             width = 1
         elif width is None:
             width = None
@@ -562,9 +563,10 @@ def _parse_range_text(text: str) -> Tuple[Optional[int], Optional[int], bool]:
         right = int(match.group(3))
         return left, right, match.group(2).lower() == "downto"
 
-    # `natural range 0 to 7` / `integer range ...`
+    # `natural range 0 to 7` / `integer range ...` — anchor on `range` so
+    # generic expressions like `WIDTH - 1 downto 0` do NOT falsely match `1 downto 0`.
     match = re.search(
-        r"([+-]?\d+)\s+(downto|to)\s+([+-]?\d+)", cleaned, re.IGNORECASE
+        r"\brange\s+([+-]?\d+)\s+(downto|to)\s+([+-]?\d+)\s*$", cleaned, re.IGNORECASE
     )
     if match:
         left = int(match.group(1))

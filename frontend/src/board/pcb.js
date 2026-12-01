@@ -11,9 +11,8 @@ const S = 14; // canvas pixels per mm
 const CW = Math.round(PCB_OUTLINE.w * S);
 const CH = Math.round(PCB_OUTLINE.d * S);
 
-// Mounting holes clamped inward (parts.md lists standoffs at the exact corners
-// with ±4 mm uncertainty; holes must stay fully inside the board).
-export const MOUNT_HOLES = [[5.5, 4.5], [126.5, 4.5], [5.5, 99.5], [126.5, 99.5]];
+// Mounting holes placed symmetrically inside the 136 × 106 mm PCB outline.
+export const MOUNT_HOLES = [[5.5, 4.5], [130.5, 4.5], [5.5, 101.5], [130.5, 101.5]];
 
 const GOLD = "rgba(206,168,70,0.95)";
 const GOLD_SOFT = "rgba(206,168,70,0.55)";
@@ -197,27 +196,25 @@ export function paintSilkscreen(baseColor = "#141619") {
         ctx.restore();
     };
 
-    // white printed-plate label "RZ-EasyFPGA A2.1" (vendor photo, top-right);
-    // the 7-seg overlaps its left end, so right-align the text like the photo
+    // white printed-plate label "RZ-EasyFPGA A2.2" (top-right bar above DISP1/RW)
     {
-        const lx = px(95), ly = px(3.2), lw = px(27), lh = px(5.4);
+        const lx = px(89), ly = px(2.6), lw = px(32), lh = px(4.6);
         ctx.fillStyle = "rgba(238,240,242,0.95)";
         ctx.beginPath();
         ctx.roundRect(lx, ly, lw, lh, 3);
         ctx.fill();
         ctx.fillStyle = "rgba(16,18,20,0.96)";
-        ctx.font = `700 ${19 * FS}px "Segoe UI", Arial, sans-serif`;
-        ctx.textAlign = "right";
+        ctx.font = `700 ${18 * FS}px "Segoe UI", Arial, sans-serif`;
+        ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText("RZ-EasyFPGA  A2.1", lx + lw - 2, ly + lh / 2 + 1);
+        ctx.fillText("RZ-EasyFPGA  A2.2", lx + lw / 2, ly + lh / 2 + 0.5);
     }
-    text("RZ-EasyFPGA A2.2", 110, 12, 15, SILK_DIM, 0, 600);
     // branding (gold, positions from the top-down photo)
-    text("睿智研发-助学", 40, 13, 24, SILK_GOLD);
-    text("www.rzrd.net", 40, 18.5, 20, SILK_GOLD);
+    text("睿智研发-助学", 47, 15.5, 24, SILK_GOLD);
+    text("www.rzrd.net", 47, 20.8, 20, SILK_GOLD);
     // Cyclone IV logo with the four-point star
     ctx.save();
-    ctx.translate(px(76.5), px(33));
+    ctx.translate(px(76.5), px(34.5));
     ctx.fillStyle = SILK;
     ctx.beginPath();
     for (let i = 0; i < 4; i += 1) {
@@ -228,34 +225,34 @@ export function paintSilkscreen(baseColor = "#141619") {
     }
     ctx.fill();
     ctx.restore();
-    text("Cyclone IV", 84, 33, 46, SILK, 0, 700, "left");
+    text("Cyclone IV", 84, 34.5, 44, SILK, 0, 700, "left");
 
-    // designators (board_spec: U1–U10, P1–P3, AS, JTAG, RESET + parts.md)
+    // designators (board_spec: U1–U10, P1–P3, AS, JTAG, RESET)
     const des = (str, x, y, size = 22, color = SILK, rot = 0) => text(str, x, y, size, color, rot);
-    des("U5", 38, 46);
-    des("P1", 23, 29.5);
-    des("P2", 23, 75);
-    des("P3", 80, 42);
-    des("AS", 5, 54);
-    des("JTAG", 5.5, 87);
-    des("RESET", 4.5, 83.5, 16);
-    des("S1", 93, 84.5, 16); des("S2", 101, 84.5, 16); des("S3", 109, 84.5, 16); des("S4", 117, 84.5, 16);
-    // LED row: "LED1" label left of the packed row + digit numbers above
-    des("LED1", 68.5, 92.2, 13);
-    des("1", 73.5, 86, 13); des("2", 76.7, 86, 13); des("3", 79.9, 86, 13); des("4", 83.1, 86, 13);
-    des("SW", 92, 78.5);
-    des("SP +", 97, 69);
-    des("X1", 23, 71.5); text("50.000", 23, 61.5, 15, SILK_DIM);
-    des("RW", 114, 27);
-    des("LCD", 61, 7.5);
-    des("U1", 17, 26, 18); des("U2", 26, 26, 18); des("U3", 35, 26, 18);
-    text("3.3V", 21, 16.5, 14, SILK_DIM); text("1.2V", 30, 16.5, 14, SILK_DIM); text("2.5V", 39, 16.5, 14, SILK_DIM);
-    text("5V", 3, 9, 15, SILK_DIM); text("USB供电", 27, 12.5, 15, SILK_DIM);
-    des("U4", 112, 50.5, 18); des("U6", 60, 84); des("U7", 22, 59); des("U8", 87, 57); des("U9", 115, 57);
-    des("U10", 124, 92.5, 16);
-    des("RS232", 130, 59, 16, SILK_DIM);
-    des("VGA", 129, 69.5, 18, SILK_DIM);
-    des("PS", 132, 26.5, 16, SILK_DIM);
+    des("U5", 37, 45.5);
+    des("P1", 21.5, 36);
+    des("P2", 21.5, 78);
+    des("P3", 75, 42.5);
+    des("AS", 16, 42);
+    des("JTAG", 16.5, 80);
+    des("RESET", 9, 96.2, 14);
+    des("S1", 89.5, 99.6, 15); des("S2", 97.5, 99.6, 15); des("S3", 105.5, 99.6, 15); des("S4", 113.5, 99.6, 15);
+    // LED row: "LED1  2  3  4" directly above the 4 white SMD LEDs (photo)
+    des("LED1", 70.2, 88.8, 13);
+    des("2", 74.0, 88.8, 13); des("3", 77.5, 88.8, 13); des("4", 81.0, 88.8, 13);
+    des("SW", 87, 65.2, 16);
+    des("SP +", 96, 38.5, 16);
+    des("X1", 17.5, 64.5, 16);
+    des("RW", 112.5, 22.5, 15);
+    des("LCD", 31, 5.5, 15);
+    des("U1", 13, 22.5, 15); des("U2", 25.5, 22.5, 15); des("U3", 38, 22.5, 15);
+    text("3.3V", 13, 32.5, 13, SILK_DIM); text("1.2V", 25.5, 32.5, 13, SILK_DIM); text("2.5V", 38, 32.5, 13, SILK_DIM);
+    text("5V", 6.5, 23.8, 14, SILK_DIM); text("USB供电", 27, 17, 14, SILK_DIM);
+    des("U4", 104, 46, 15); des("U6", 39, 92.5, 16); des("U7", 23, 44.5, 15); des("U8", 87.5, 53.5, 15); des("U9", 110.5, 53.5, 15);
+    des("U10", 122.5, 91.5, 14);
+    des("DB9", 119.5, 34.5, 14, SILK_DIM);
+    des("VGA", 119.5, 60.5, 16, SILK_DIM);
+    des("PS", 120.5, 11.5, 14, SILK_DIM);
     for (const r of LAYOUT) {
         if (r.kind === "passives") des(r.label.split(" ")[0], r.pos[0], r.pos[1] + 3.4, 13, SILK_DIM);
         if (r.kind === "electrolytic") des(r.id, r.pos[0], r.pos[1] + r.size[1] / 2 + 2.4, 13, SILK_DIM);

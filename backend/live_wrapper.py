@@ -40,11 +40,50 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional
 
+from .testbench_gen import _eval_const_expr
 from .vhdl_parser import Entity, Port
 
 _MAX_TRACK_BITS = 256
 _MAX_LCD_EVENTS_PER_FRAME = 64
 _MAX_STEP_DIGITS = 7
+_VEC_TYPES = {"std_logic_vector", "unsigned", "signed", "bit_vector"}
+
+
+def _resolve_port_spec(port: Port, generics: Dict[str, str]) -> dict:
+    """Resolve generic-dependent range/width for a port signal in the wrapper."""
+    tname = (port.type_name or "").lower()
+    ttext = port.type_text or port.type_name or "std_logic"
+    left, right, downto, width = port.left, port.right, port.downto, port.width
+    is_vec = tname in _VEC_TYPES
+    if is_vec and (left is None or right is None) and generics:
+        m = re.search(r"\((.*)\)\s*$", ttext)
+        if m:
+            parts = re.split(r"\s+(downto|to)\s+", m.group(1), maxsplit=1, flags=re.IGNORECASE)
+            if len(parts) == 3:
+                ev_l = _eval_const_expr(parts[0], generics)
+                ev_r = _eval_const_expr(parts[2], generics)
+                if ev_l is not None and ev_r is not None:
+                    left, right = ev_l, ev_r
+                    downto = parts[1].lower() == "downto"
+                    width = abs(left - right) + 1
+                    ttext = f"{port.type_name}({left} {parts[1].lower()} {right})"
+    elif tname in ("integer", "natural", "positive") and generics:
+        m = re.search(r"\brange\s+(.*?)\s+(downto|to)\s+(.*)$", ttext, re.IGNORECASE)
+        if m:
+            ev_l = _eval_const_expr(m.group(1), generics)
+            ev_r = _eval_const_expr(m.group(3), generics)
+            if ev_l is not None and ev_r is not None:
+                ttext = f"{port.type_name} range {ev_l} {m.group(2).lower()} {ev_r}"
+    eff_width = width or (abs(left - right) + 1 if (left is not None and right is not None) else 1)
+    eff_right = right if right is not None else 0
+    return {
+        "type_text": ttext,
+        "width": eff_width,
+        "left": left,
+        "right": eff_right,
+        "downto": downto,
+        "is_vec": is_vec,
+    }
 
 
 def _sn(name: str) -> str:
@@ -81,7 +120,7 @@ def _sl(expr: str, port: Port) -> str:
 
 def build_live_wrapper(
     entity: Entity,
-    clock_port: str,
+    clock_port: Optional[str],
     clock_period_ns: float,
     buzzer_port: Optional[str] = None,
     buzzer_bit: int = 0,
@@ -91,6 +130,10 @@ def build_live_wrapper(
 ) -> dict:
     """Generate the live-stepping wrapper VHDL for ``entity``.
 
+    ``clock_port`` may be ``None`` for purely combinational designs: the
+    wrapper still runs an internal sampling clock so ``T<n>`` frames, duty
+    integration, and instant input updates work identically to clocked designs.
+
     Returns ``{"vhdl": str, "inputs": [port names], "int_inputs": [...],
     "outputs": [port names], "widths": {port: width}, "total_bits": int,
     "buzzer_index": int|None, "entity": entity.name}`` — the bridge needs the
@@ -98,15 +141,25 @@ def build_live_wrapper(
     """
     if not entity.ports:
         raise LiveWrapperBuildError("design has no ports to wrap")
-    clock = next((p for p in entity.ports if p.name.lower() == clock_port.lower()), None)
-    if clock is None or clock.direction != "in" or not _is_std(clock):
-        raise LiveWrapperBuildError(f"clock input '{clock_port}' not found")
+    clock = None
+    if clock_port:
+        clock = next((p for p in entity.ports if p.name.lower() == clock_port.lower()), None)
+        if clock is None or clock.direction != "in" or not _is_std(clock):
+            raise LiveWrapperBuildError(f"clock input '{clock_port}' not found")
+
+    generic_vals: Dict[str, str] = {}
+    for g in (entity.generics or []):
+        if g.default is not None:
+            generic_vals[g.name] = g.default
+            generic_vals[g.name.upper()] = g.default
+            generic_vals[g.name.lower()] = g.default
+    pspec = {p.name: _resolve_port_spec(p, generic_vals) for p in entity.ports}
 
     inputs = [p for p in entity.ports if p.is_input and _is_std(p) and p is not clock]
     int_inputs = [p for p in entity.ports if p.is_input
                   and (p.type_name or "").lower() in ("integer", "natural", "positive")]
     outputs = [p for p in entity.ports if (not p.is_input) and _is_trackable(p)]
-    total_bits = sum(p.width or 1 for p in outputs)
+    total_bits = sum(pspec[p.name]["width"] for p in outputs)
     if total_bits > _MAX_TRACK_BITS:
         raise LiveWrapperBuildError(
             f"design exposes {total_bits} output bits; live mode tracks up to {_MAX_TRACK_BITS}")
@@ -114,7 +167,7 @@ def build_live_wrapper(
     # Observed-vector layout: (port, bit_index_within_port, flat_index).
     layout: List[tuple] = []
     for p in outputs:
-        w = p.width or 1
+        w = pspec[p.name]["width"]
         for b in range(w):
             layout.append((p, b, len(layout)))
 
@@ -139,6 +192,10 @@ def build_live_wrapper(
     # DIG×SEG coincidence tracking: the wrapper counts, per (digit, segment)
     # cell, the clock cycles where BOTH lines are active — the exact POV duty
     # a real multiplexed display integrates (dimming, flicker, ghosting).
+    # When explicit pin-resolved ``dig_slots`` / ``seg_slots`` are supplied
+    # (dict of physical index -> (port_name, elem_idx_or_None)), they win over
+    # linear port indexing so arbitrary Pin Planner / MSB-first bit orders map
+    # to the exact physical tubes and segments on the board.
     sdm = seg_dig_map or {}
     seg_port = sdm.get("seg_port")
     dig_port = sdm.get("dig_port")
@@ -146,19 +203,53 @@ def build_live_wrapper(
     dig_act = "'1'" if sdm.get("dig_active_high") else "'0'"
     n_dig = int(sdm.get("n_dig", 4))
     n_seg = int(sdm.get("n_seg", 8))
-    has_coin = bool(seg_port and dig_port
-                    and seg_port.lower() in port_lowers
-                    and dig_port.lower() in port_lowers)
+    ports_by_lower = {p.name.lower(): p for p in entity.ports}
+
+    def _slot_expr(slot_val) -> Optional[str]:
+        if not slot_val:
+            return None
+        pname, elem = slot_val
+        p_obj = ports_by_lower.get(str(pname).lower())
+        if p_obj is None:
+            return None
+        if elem is None or (p_obj.width or 1) == 1:
+            return f"p_{_sn(p_obj.name)}"
+        return f"p_{_sn(p_obj.name)}({int(elem)})"
+
+    raw_dig_slots = sdm.get("dig_slots") or {}
+    raw_seg_slots = sdm.get("seg_slots") or {}
+    coin_dig_exprs: Dict[int, str] = {}
+    coin_seg_exprs: Dict[int, str] = {}
+    for d_idx, sv in raw_dig_slots.items():
+        expr = _slot_expr(sv)
+        if expr is not None and 0 <= int(d_idx) < n_dig:
+            coin_dig_exprs[int(d_idx)] = expr
+    for s_idx, sv in raw_seg_slots.items():
+        expr = _slot_expr(sv)
+        if expr is not None and 0 <= int(s_idx) < n_seg:
+            coin_seg_exprs[int(s_idx)] = expr
+
+    if not coin_dig_exprs and not coin_seg_exprs and seg_port and dig_port:
+        _seg_p = ports_by_lower.get(str(seg_port).lower())
+        _dig_p = ports_by_lower.get(str(dig_port).lower())
+        if _seg_p is not None and _dig_p is not None:
+            coin_dig_w = max(1, min(n_dig, _dig_p.width or 1))
+            coin_seg_w = max(1, min(n_seg, _seg_p.width or 1))
+            for dd in range(coin_dig_w):
+                if (_dig_p.width or 1) == 1:
+                    coin_dig_exprs[dd] = f"p_{_sn(_dig_p.name)}"
+                else:
+                    elem = (_dig_p.right + dd) if _dig_p.downto else (_dig_p.right - dd)
+                    coin_dig_exprs[dd] = f"p_{_sn(_dig_p.name)}({elem})"
+            for ss in range(coin_seg_w):
+                if (_seg_p.width or 1) == 1:
+                    coin_seg_exprs[ss] = f"p_{_sn(_seg_p.name)}"
+                else:
+                    elem = (_seg_p.right + ss) if _seg_p.downto else (_seg_p.right - ss)
+                    coin_seg_exprs[ss] = f"p_{_sn(_seg_p.name)}({elem})"
+
+    has_coin = bool(coin_dig_exprs and coin_seg_exprs)
     n_coin = n_dig * n_seg
-    # Clamp the sampling loops to the ports' actual widths (a 7-bit SEG port
-    # must not sample bit 7 — GHDL raises a runtime bound-check failure).
-    if has_coin:
-        _seg_p = next(p for p in entity.ports if p.name.lower() == seg_port.lower())
-        _dig_p = next(p for p in entity.ports if p.name.lower() == dig_port.lower())
-        coin_dig_w = max(1, min(n_dig, _dig_p.width or 1))
-        coin_seg_w = max(1, min(n_seg, _seg_p.width or 1))
-    else:
-        coin_dig_w = coin_seg_w = 0
 
     # Live peripheral injection/capture wiring (Phase 5).
     lp = live_peripherals or {}
@@ -217,10 +308,19 @@ def build_live_wrapper(
         scl, sda = bus.get("scl_port"), bus.get("sda_port")
         if scl and sda and scl.lower() in port_lowers and sda.lower() in port_lowers:
             i2c_wired.append(bus)
+    # Behavioral SDRAM (HY57V641620) when the design exposes a full SDRAM bus.
+    sdram_cfg = lp.get("sdram") or None
+    sdram_wired = None
+    if isinstance(sdram_cfg, dict):
+        req_keys = ("clk", "cs_n", "ras_n", "cas_n", "we_n", "ba", "addr", "dq")
+        if all(sdram_cfg.get(k) and str(sdram_cfg[k]).lower() in port_lowers for k in req_keys):
+            sdram_wired = sdram_cfg
     # Ports tied to a model bus are resolved by the bus itself — they are not
-    # S-command targets (a pushed level would fight the open-drain bus).
+    # S-command targets (a pushed level would fight the open-drain/tristate bus).
     bus_port_lowers = {b.lower() for bus in i2c_wired
                        for b in (bus.get("scl_port"), bus.get("sda_port"))}
+    if sdram_wired:
+        bus_port_lowers.add(str(sdram_wired["dq"]).lower())
     inputs = [p for p in inputs if p.name.lower() not in bus_port_lowers]
 
     sn = {p.name: _sn(p.name) for p in entity.ports}
@@ -248,20 +348,21 @@ def build_live_wrapper(
     add("    signal done  : boolean := false;")
     for p in entity.ports:
         lname = p.name.lower()
+        sp = pspec[p.name]
         if p.direction == "inout":
-            default = "(others => 'Z')" if (p.width or 1) > 1 else "'Z'"
+            default = "(others => 'Z')" if (sp["is_vec"] or sp["width"] > 1) else "'Z'"
         elif p.is_input and (lname in ("ps_clock", "ps_data", "ir") or lname.endswith(("rxd", "_rxd"))
                              or lname in ("ps_clk", "ir_in")):
             default = "'1'"   # idle-high peripherals (PS/2, IR, UART RX)
         elif not p.is_input and uart_tx_port and lname == str(uart_tx_port).lower():
             default = "'1'"   # UART TX idles high
-        elif (p.width or 1) == 1:
-            default = "'0'"
-        else:
+        elif (p.type_name or "").lower() in ("integer", "natural", "positive"):
+            default = "0"
+        elif sp["is_vec"] or sp["width"] > 1:
             default = "(others => '0')"
-        add(f"    signal p_{sn[p.name]} : {p.type_text} := {default};")
-    for p in int_inputs:
-        add(f"    signal p_{sn[p.name]} : {p.type_text} := 0;")
+        else:
+            default = "'0'"
+        add(f"    signal p_{sn[p.name]} : {sp['type_text']} := {default};")
     # I²C model buses (open-drain 'H' pull-ups, same wiring as the batch TB):
     # the DUT port connects straight to the resolved bus signal.
     ambient_signals = []
@@ -361,11 +462,14 @@ def build_live_wrapper(
         add("        );")
     if total_bits:
         for p, b, flat in layout:
+            sp = pspec[p.name]
             # Element/scalar accesses are std_logic already — no conversion.
-            if (p.width or 1) == 1:
+            # Value-bit b maps to right + b (downto) or right - b (ascending).
+            if not sp["is_vec"] and sp["width"] == 1:
                 add(f"    obs({flat}) <= p_{sn[p.name]};")
             else:
-                add(f"    obs({flat}) <= p_{sn[p.name]}({b});")
+                elem = (sp["right"] + b) if sp["downto"] else (sp["right"] - b)
+                add(f"    obs({flat}) <= p_{sn[p.name]}({elem});")
     add("")
 
     # I²C device models on their open-drain buses ('H' pull-ups, exactly like
@@ -385,6 +489,24 @@ def build_live_wrapper(
             models_used.add("at24c08")
             add(f"    u_eeprom_{ssn} : entity work.at24c08")
             add(f"        port map (scl => bus_{ssn}, sda => bus_{dsn}, wp => '1');")
+    if sdram_wired:
+        models_used.add("hy57v641620")
+        def _sd_sig(key: str, fallback: Optional[str] = None) -> str:
+            pname = sdram_wired.get(key)
+            if pname and str(pname).lower() in ports_by_lower:
+                p_obj = ports_by_lower[str(pname).lower()]
+                return "clk" if (clock is not None and p_obj is clock) else f"p_{sn[p_obj.name]}"
+            return fallback or "'0'"
+        sd_cke = _sd_sig("cke", "'1'")
+        sd_ldqm = _sd_sig("ldqm", "'0'")
+        sd_udqm = _sd_sig("udqm", "'0'")
+        add("    u_sdram : entity work.hy57v641620 port map ("
+            f"clk => {_sd_sig('clk')}, cke => {sd_cke}, "
+            f"cs_n => {_sd_sig('cs_n')}, ras_n => {_sd_sig('ras_n')}, "
+            f"cas_n => {_sd_sig('cas_n')}, we_n => {_sd_sig('we_n')}, "
+            f"ba => {_sd_sig('ba')}, addr => {_sd_sig('addr')}, "
+            f"ldqm => {sd_ldqm}, udqm => {sd_udqm}, "
+            f"dq => {_sd_sig('dq')});")
     add("")
 
     add("    main : process")
@@ -401,7 +523,18 @@ def build_live_wrapper(
         add("        variable highv : intarr_t := (others => 0);")
     if has_coin:
         add(f"        type coinar_t is array (0 to {n_coin - 1}) of integer;")
-        add("        variable coin : coinar_t := (others => 0);")
+        add("        variable coin      : coinar_t := (others => 0);")
+        add("        variable ghost_cnt : coinar_t := (others => 0);")
+        add("        variable inst_seg  : coinar_t := (others => 0);")
+        add(f"        type digst_t is array (0 to {n_dig - 1}) of std_logic;")
+        add(f"        type segst_t is array (0 to {n_seg - 1}) of std_logic;")
+        add("        variable dig_prev  : digst_t := (others => 'U');")
+        add("        variable seg_prev  : segst_t := (others => 'U');")
+        add("        variable dig_edges : integer := 0;")
+        add("        variable any_ghost : boolean := false;")
+        add("        variable seg_chg   : boolean := false;")
+        add("        variable dig_chg   : boolean := false;")
+        add("        variable prev_dig_on : boolean := false;")
     add("        variable buzz_prev    : std_logic := 'U';")
     add("        variable buzz_toggles : integer := 0;")
     add("        variable buzz_active  : integer := 0;")
@@ -422,9 +555,13 @@ def build_live_wrapper(
         add("        variable hs_now : std_logic := '0';")
         add("        variable vs_prev : std_logic := '0';")
         add("        variable hs_prev : std_logic := '0';")
-        add("        variable vga_line  : integer := 0;")
-        add("        variable vga_slice : integer := 0;")
-        add("        variable vga_col   : integer := 0;")
+        add("        variable vga_line   : integer := 0;")
+        add("        variable vga_slice  : integer := 0;")
+        add("        variable vga_col    : integer := 0;")
+        add("        variable vga_htick  : integer := 0;")
+        add("        variable vga_hlen   : integer := 0;")
+        add("        variable vga_next_t : integer := 0;")
+        add("        variable vga_step_t : integer := 1;")
         add(f"        type vgasamp_t is array (0 to 7) of integer;")
         add("        variable vga_samp : vgasamp_t := (others => 0);")
     if has_uart_tx:
@@ -455,10 +592,11 @@ def build_live_wrapper(
     add("                end if;")
     for i, p in enumerate(inputs):
         cond = "if" if i == 0 else "elsif"
+        sp = pspec[p.name]
         # Element index for value-bit `bi`: right + bi (downto) or
         # right - bi (ascending) — matches the value-bit convention.
-        elem = f"{p.right} + bi" if p.downto else f"{p.right} - bi"
-        if (p.width or 1) == 1:
+        elem = f"{sp['right']} + bi" if sp["downto"] else f"{sp['right']} - bi"
+        if not sp["is_vec"] and sp["width"] == 1:
             add(f"                {cond} pi = {i} then")
             add(f"                    p_{sn[p.name]} <= '1' when vi = 1 else '0';")
         else:
@@ -495,8 +633,12 @@ def build_live_wrapper(
         add("                    end loop;")
     if has_coin:
         add("                    for i in coin'range loop")
-        add("                        coin(i) := 0;  -- per-frame coincidence window")
+        add("                        coin(i) := 0;       -- per-frame coincidence window")
+        add("                        ghost_cnt(i) := 0;  -- unblanked same-edge bleed")
+        add("                        inst_seg(i) := 0;")
         add("                    end loop;")
+        add("                    dig_edges := 0;")
+        add("                    any_ghost := false;")
     add("                    for k in 1 to n loop")
     add("                        wait until falling_edge(clk);")
     if total_bits:
@@ -506,13 +648,40 @@ def build_live_wrapper(
         add("                            end if;")
         add("                        end loop;")
     if has_coin:
-        add(f"                        for dd in 0 to {coin_dig_w - 1} loop")
-        add(f"                            for ss in 0 to {coin_seg_w - 1} loop")
-        add(f"                                if p_{sn[dig_port]}(dd) = {dig_act} and p_{sn[seg_port]}(ss) = {seg_act} then")
-        add(f"                                    coin(dd * {n_seg} + ss) := coin(dd * {n_seg} + ss) + 1;")
-        add("                                end if;")
-        add("                            end loop;")
-        add("                        end loop;")
+        add("                        seg_chg := false;")
+        add("                        dig_chg := false;")
+        add("                        prev_dig_on := false;")
+        for ss in sorted(coin_seg_exprs):
+            s_expr = coin_seg_exprs[ss]
+            add(f"                        if seg_prev({ss}) /= 'U' and {s_expr} /= seg_prev({ss}) then seg_chg := true; end if;")
+        for dd in sorted(coin_dig_exprs):
+            d_expr = coin_dig_exprs[dd]
+            add(f"                        if dig_prev({dd}) = {dig_act} then prev_dig_on := true; end if;")
+            add(f"                        if dig_prev({dd}) /= 'U' and {d_expr} = {dig_act} and dig_prev({dd}) /= {dig_act} then")
+            add("                            dig_edges := dig_edges + 1;")
+            add("                            dig_chg := true;")
+            add("                        end if;")
+        for dd in sorted(coin_dig_exprs):
+            d_expr = coin_dig_exprs[dd]
+            add(f"                        if {d_expr} = {dig_act} then")
+            for ss in sorted(coin_seg_exprs):
+                s_expr = coin_seg_exprs[ss]
+                cell_idx = dd * n_seg + ss
+                add(f"                            if {s_expr} = {seg_act} then")
+                add(f"                                coin({cell_idx}) := coin({cell_idx}) + 1;")
+                add(f"                                if k = n then inst_seg({cell_idx}) := 1; end if;")
+                add("                            end if;")
+                add(f"                            if prev_dig_on and dig_chg and seg_chg and dig_prev({dd}) /= {dig_act} and seg_prev({ss}) = {seg_act} and {s_expr} /= {seg_act} then")
+                add(f"                                ghost_cnt({cell_idx}) := ghost_cnt({cell_idx}) + 1;")
+                add("                                any_ghost := true;")
+                add("                            end if;")
+            add("                        end if;")
+        for dd in sorted(coin_dig_exprs):
+            d_expr = coin_dig_exprs[dd]
+            add(f"                        dig_prev({dd}) := {d_expr};")
+        for ss in sorted(coin_seg_exprs):
+            s_expr = coin_seg_exprs[ss]
+            add(f"                        seg_prev({ss}) := {s_expr};")
     if buzzer_index is not None:
         add(f"                        if obs({buzzer_index}) = '0' then")
         add("                            buzz_active := buzz_active + 1;")
@@ -547,10 +716,10 @@ def build_live_wrapper(
         add(f"                        vs_now := to_x01(p_{sn[vga_vs]});")
         add(f"                        hs_now := to_x01(p_{sn[vga_hs]});")
         add("                        if vs_prev = '1' and vs_now = '0' then")
-        add("                            vga_line := 0; vga_slice := 0;")
+        add("                            vga_line := 0; vga_slice := 0; vga_htick := 0;")
         add("                        end if;")
         add("                        if hs_prev = '1' and hs_now = '0' then")
-        add("                            -- completed line: emit 8 packed 3-bit samples")
+        add("                            -- completed line: emit 8 packed 3-bit active-region samples")
         add("                            if vga_slice >= 8 and vga_line < 525 then")
         add("                                vga_col := 0;")
         add("                                for s in 0 to 7 loop")
@@ -563,17 +732,34 @@ def build_live_wrapper(
         add("                                write(l, vga_col);")
         add("                                writeline(output, l);")
         add("                            end if;")
+        add("                            if vga_htick >= 16 then")
+        add("                                vga_hlen := vga_htick;")
+        add("                            end if;")
         add("                            vga_line := vga_line + 1;")
         add("                            vga_slice := 0;")
+        add("                            vga_htick := 0;")
+        add("                            -- Sample across active video (~18%..98% of line after HSYNC fall)")
+        add("                            if vga_hlen >= 32 then")
+        add("                                vga_next_t := (vga_hlen * 18) / 100;")
+        add("                                vga_step_t := (vga_hlen * 80) / 800;")
+        add("                                if vga_step_t < 1 then vga_step_t := 1; end if;")
+        add("                            else")
+        add("                                vga_next_t := 0;")
+        add("                                vga_step_t := 1;")
+        add("                            end if;")
         add("                            for s in 0 to 7 loop")
         add("                                vga_samp(s) := 0;")
         add("                            end loop;")
-        add("                        elsif vga_slice < 8 then")
-        add("                            vga_samp(vga_slice) := 0;")
-        add(f"                            if to_x01(p_{sn[vga_r]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 4; end if;")
-        add(f"                            if to_x01(p_{sn[vga_g]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 2; end if;")
-        add(f"                            if to_x01(p_{sn[vga_b]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 1; end if;")
-        add("                            vga_slice := vga_slice + 1;")
+        add("                        else")
+        add("                            if vga_slice < 8 and vga_htick >= vga_next_t then")
+        add("                                vga_samp(vga_slice) := 0;")
+        add(f"                                if to_x01(p_{sn[vga_r]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 4; end if;")
+        add(f"                                if to_x01(p_{sn[vga_g]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 2; end if;")
+        add(f"                                if to_x01(p_{sn[vga_b]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 1; end if;")
+        add("                                vga_slice := vga_slice + 1;")
+        add("                                vga_next_t := vga_next_t + vga_step_t;")
+        add("                            end if;")
+        add("                            vga_htick := vga_htick + 1;")
         add("                        end if;")
         add("                        vs_prev := vs_now; hs_prev := hs_now;")
     if has_uart_tx:
@@ -611,7 +797,8 @@ def build_live_wrapper(
     add("                write(l, n);")
     add("                writeline(output, l);")
     for p in outputs:
-        is_meta_vec = (p.width or 1) > 1 or (p.type_name or "").lower() in ("unsigned", "signed")
+        sp = pspec[p.name]
+        is_meta_vec = sp["is_vec"] or sp["width"] > 1
         if not is_meta_vec:
             add(f"                write(l, string'(\"V {p.name}=\" & std_logic'image(p_{sn[p.name]})(2)));")
         else:
@@ -620,7 +807,7 @@ def build_live_wrapper(
     if total_bits:
         add("                if n > 0 then")
         for p in outputs:
-            w = p.width or 1
+            w = pspec[p.name]["width"]
             base = next(flat for pp, _b, flat in layout if pp is p)
             add(f"                write(l, string'(\"D {p.name} \"));")
             for b in range(w):
@@ -640,6 +827,31 @@ def build_live_wrapper(
         add("                    end if;")
         add("                end loop;")
         add("                writeline(output, l);")
+        add("                write(l, string'(\"E \"));")
+        add("                write(l, dig_edges);")
+        add("                writeline(output, l);")
+        add("                write(l, string'(\"I \"));")
+        add("                for i in inst_seg'range loop")
+        add("                    write(l, inst_seg(i));")
+        add(f"                    if i < {n_coin - 1} then")
+        add("                        write(l, string'(\",\"));")
+        add("                    end if;")
+        add("                end loop;")
+        add("                writeline(output, l);")
+        add("                if any_ghost then")
+        add("                    write(l, string'(\"H \"));")
+        add("                    for i in ghost_cnt'range loop")
+        add("                        if ghost_cnt(i) > 0 then")
+        add("                            write(l, 180);")
+        add("                        else")
+        add("                            write(l, 0);")
+        add("                        end if;")
+        add(f"                        if i < {n_coin - 1} then")
+        add("                            write(l, string'(\",\"));")
+        add("                        end if;")
+        add("                    end loop;")
+        add("                    writeline(output, l);")
+        add("                end if;")
         add("                end if;")
     if buzzer_index is not None:
         add("                write(l, string'(\"B \"));")
@@ -770,7 +982,7 @@ def build_live_wrapper(
         "inputs": [p.name for p in inputs],
         "int_inputs": [p.name for p in int_inputs],
         "outputs": [p.name for p in outputs],
-        "widths": {p.name: (p.width or 1) for p in outputs},
+        "widths": {p.name: pspec[p.name]["width"] for p in outputs},
         "total_bits": total_bits,
         "buzzer_index": buzzer_index,
         "models": sorted(models_used),

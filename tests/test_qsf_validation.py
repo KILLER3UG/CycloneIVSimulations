@@ -94,3 +94,16 @@ def test_de0_nano_rejects_wrong_family():
     result = parse_qsf('set_global_assignment -name FAMILY "Cyclone V"\n')
     assert not result.ok
     assert any("family" in e["message"].lower() for e in result.errors)
+
+
+def test_device_auto_accepted_with_warning():
+    """Quartus's default wizard writes DEVICE AUTO — accept with a warning
+    targeting the active board's fitted chip instead of failing compile."""
+    result = parse_qsf(
+        'set_global_assignment -name FAMILY "Cyclone IV E"\n'
+        "set_global_assignment -name DEVICE AUTO\n"
+        "set_location_assignment PIN_87 -to LED[0]\n"
+    )
+    assert result.ok, result.errors
+    assert any("AUTO" in w["message"] for w in result.warnings)
+    assert result.pins["LED"] == ["PIN_87"]

@@ -200,6 +200,27 @@ class GhdlTool:
             return cwd
         return workdir.parent if workdir.parent.exists() else None
 
+    @staticmethod
+    def _needs_synopsys_text(text: str) -> bool:
+        return bool(re.search(
+            r"\buse\s+ieee\.std_logic_(?:arith|unsigned|signed)\b",
+            text or "",
+            re.IGNORECASE,
+        ))
+
+    @classmethod
+    def _files_need_synopsys(cls, files: Sequence[str | Path], workdir: Optional[Path] = None) -> bool:
+        if workdir is not None and (Path(workdir) / ".synopsys").exists():
+            return True
+        for f in files:
+            try:
+                content = Path(f).read_text(encoding="utf-8", errors="ignore")
+                if cls._needs_synopsys_text(content):
+                    return True
+            except OSError:
+                continue
+        return False
+
     def analyze(
         self,
         files: Sequence[str | Path],
@@ -209,10 +230,18 @@ class GhdlTool:
         extra_flags: Optional[Iterable[str]] = None,
         token: Optional[dict] = None,
     ) -> CommandResult:
+        synopsys = self._files_need_synopsys(files, workdir)
+        if synopsys:
+            try:
+                Path(workdir).mkdir(parents=True, exist_ok=True)
+                (Path(workdir) / ".synopsys").write_text("1", encoding="utf-8")
+            except OSError:
+                pass
         args = [
             self.executable,
             "-a",
             f"--std={self.std}",
+            *(["-fsynopsys"] if synopsys else []),
             f"--workdir={workdir}",
             f"--work={work}",
             "-Werror=binding",
@@ -226,10 +255,12 @@ class GhdlTool:
         self, top: str, workdir: Path, work: str = "work", cwd: Optional[Path] = None,
         token: Optional[dict] = None,
     ) -> CommandResult:
+        synopsys = (Path(workdir) / ".synopsys").exists()
         args = [
             self.executable,
             "-e",
             f"--std={self.std}",
+            *(["-fsynopsys"] if synopsys else []),
             f"--workdir={workdir}",
             f"--work={work}",
             "-Werror=binding",
@@ -252,10 +283,12 @@ class GhdlTool:
         problems on an FPGA, and GHDL's synthesis checker reports them even
         though the simulator itself will happily run the code.
         """
+        synopsys = self._files_need_synopsys(files, workdir)
         args = [
             self.executable,
             "--synth",
             f"--std={self.std}",
+            *(["-fsynopsys"] if synopsys else []),
             f"--workdir={workdir}",
             f"--work={work}",
         ]
@@ -275,10 +308,12 @@ class GhdlTool:
         token: Optional[dict] = None,
     ) -> CommandResult:
         stop = max(1, int(round(stop_time_ns)))
+        synopsys = (Path(workdir) / ".synopsys").exists()
         args = [
             self.executable,
             "-r",
             f"--std={self.std}",
+            *(["-fsynopsys"] if synopsys else []),
             f"--workdir={workdir}",
             f"--work={work}",
             top,

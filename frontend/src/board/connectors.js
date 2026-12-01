@@ -38,14 +38,14 @@ export function buildConnectors(mats) {
         return mesh;
     };
 
-    // ---- J1 DC jack ----------------------------------------------------------
+    // ---- J1 DC jack (side-mounted on left edge, pointing -x) -----------------
     {
         const [x, z] = at2("J1");
-        const body = box(11, 10.5, 11.8, mats.plasticBlack, x, BOARD_TOP + 5.25, z, 0.8);
+        const body = box(11, 9.5, 9.5, mats.plasticBlack, x, BOARD_TOP + 4.75, z, 0.7);
         tag(body, "J1", "dc-jack", "J1 DC 5V jack");
-        const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 3.5, 20), mats.brass);
+        const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 3.0, 3.2, 20), mats.brass);
         sleeve.rotation.z = Math.PI / 2;
-        sleeve.position.set(x - 5.5 - 1.2, BOARD_TOP + 6.2, z);
+        sleeve.position.set(x - 5.5 - 1.0, BOARD_TOP + 5.2, z);
         sleeve.castShadow = true;
         group.add(sleeve);
     }
@@ -53,7 +53,7 @@ export function buildConnectors(mats) {
     // ---- USB1 USB-B (power only) ---------------------------------------------
     {
         const [x, z] = at2("USB1");
-        const shell = box(15, 10.5, 16.3, mats.silver, x, BOARD_TOP + 5.25, z, 0.6);
+        const shell = box(12.5, 10.5, 15.0, mats.silver, x, BOARD_TOP + 5.25, z, 0.6);
         tag(shell, "USB1", "usb-b", "USB-B power");
         const pins = new THREE.InstancedMesh(new THREE.BoxGeometry(0.5, 0.5, 1.6), mats.gold, 4);
         const m = new THREE.Matrix4();
@@ -68,22 +68,23 @@ export function buildConnectors(mats) {
     // ---- PS2 mini-DIN 6 --------------------------------------------------------
     {
         const [x, z] = at2("PS2");
-        const shield = box(17.6, 11, 19.1, mats.silver, x, BOARD_TOP + 5.5, z, 1.2);
+        const shield = box(13.5, 10.8, 14.0, mats.silver, x, BOARD_TOP + 5.4, z, 0.8);
         tag(shield, "PS2", "ps2", "PS/2 mini-DIN");
-        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.6, 7, 24), mats.steel);
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 4.8, 5.2, 24), mats.steel);
         barrel.rotation.z = Math.PI / 2;
-        barrel.position.set(x + 8.8 + 2.5, BOARD_TOP + 6.4, z);
+        barrel.position.set(x + 6.75 + 1.6, BOARD_TOP + 6.0, z);
         barrel.castShadow = true;
         group.add(barrel);
     }
 
-    // ---- DB9 RS232 ---------------------------------------------------------------
+    // ---- DB9 RS232 (compact right-angle PCB D-sub, photo proportions) ----------
     {
         const [x, z] = at2("DB9");
-        const hood = box(25, 13, 33, mats.plasticBlack, x, BOARD_TOP + 6.5, z, 3);
+        const hood = box(14.5, 12.2, 30.8, mats.plasticBlack, x, BOARD_TOP + 6.1, z, 1.4);
         tag(hood, "DB9", "db9", "DB9 RS232 (TX=7 RX=8)");
-        const shell = box(4, 10, 26, mats.silver, x + 11.5, BOARD_TOP + 6.2, z, 0.8);
-        const pins = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.45, 0.45, 3.2, 10), mats.gold, 9);
+        const flange = box(2.4, 12.6, 30.8, mats.silver, x + 7.2, BOARD_TOP + 6.3, z, 0.4);
+        const shell = box(5.5, 9.6, 17.2, mats.silver, x + 10.2, BOARD_TOP + 6.3, z, 0.7);
+        const pins = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.42, 0.42, 3.0, 10), mats.gold, 9);
         const m = new THREE.Matrix4();
         const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
         let k = 0;
@@ -91,7 +92,7 @@ export function buildConnectors(mats) {
             const n = row === 0 ? 5 : 4;
             for (let i = 0; i < n; i += 1) {
                 m.compose(
-                    new THREE.Vector3(x + 14.4, BOARD_TOP + (row === 0 ? 9.4 : 4.6), z + (i - (n - 1) / 2) * 2.77),
+                    new THREE.Vector3(x + 12.6, BOARD_TOP + (row === 0 ? 8.2 : 4.4), z + (i - (n - 1) / 2) * 2.77),
                     q, new THREE.Vector3(1, 1, 1),
                 );
                 pins.setMatrixAt(k++, m);
@@ -99,32 +100,32 @@ export function buildConnectors(mats) {
         }
         pins.instanceMatrix.needsUpdate = true;
         group.add(pins);
-        // two jack-post hex nuts on the face (photo shows the threaded posts)
-        const nuts = new THREE.InstancedMesh(new THREE.CylinderGeometry(1.5, 1.5, 2.2, 6), mats.silver, 2);
+        // two threaded jack-post hex nuts on the silver flange
+        const nuts = new THREE.InstancedMesh(new THREE.CylinderGeometry(1.6, 1.6, 3.4, 6), mats.silver, 2);
         for (const [i, dz] of [-12.5, 12.5].entries()) {
-            m.compose(new THREE.Vector3(x + 12.4, BOARD_TOP + 10.6, z + dz), q, new THREE.Vector3(1, 1, 1));
+            m.compose(new THREE.Vector3(x + 9.8, BOARD_TOP + 6.3, z + dz), q, new THREE.Vector3(1, 1, 1));
             nuts.setMatrixAt(i, m);
         }
         nuts.instanceMatrix.needsUpdate = true;
         group.add(nuts);
     }
 
-    // ---- VGA DB15 (blue hood) ------------------------------------------------------
+    // ---- VGA DB15 (compact right-angle blue PCB D-sub, clears S4 & U10) --------
     {
         const [x, z] = at2("VGA");
-        // hood ≈ 24 mm into the board, 26 mm face — vendor photo proportions
-        const hood = box(24, 13.5, 26, mats.blue, x, BOARD_TOP + 6.75, z, 3);
+        const hood = box(14.5, 12.2, 30.8, mats.blue, x, BOARD_TOP + 6.1, z, 1.4);
         tag(hood, "VGA", "vga", "VGA DB15 (8 colours)");
-        const shell = box(5, 11.4, 30, mats.silver, x + 11.5, BOARD_TOP + 6.6, z, 1);
-        const pins = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.42, 0.42, 3, 10), mats.gold, 15);
+        const flange = box(2.4, 12.6, 30.8, mats.silver, x + 7.2, BOARD_TOP + 6.3, z, 0.4);
+        const shell = box(5.5, 9.6, 17.2, mats.silver, x + 10.2, BOARD_TOP + 6.3, z, 0.7);
+        const pins = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.38, 0.38, 2.8, 10), mats.gold, 15);
         const m = new THREE.Matrix4();
         const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
         let k = 0;
         for (let row = 0; row < 3; row += 1) {
-            const n = row === 1 ? 7 : 4;
+            const n = 5;
             for (let i = 0; i < n; i += 1) {
                 m.compose(
-                    new THREE.Vector3(x + 14.6, BOARD_TOP + 4.2 + row * 3.2, z + (i - (n - 1) / 2) * 2.77),
+                    new THREE.Vector3(x + 12.6, BOARD_TOP + 3.8 + row * 2.4, z + (i - (n - 1) / 2) * 2.29),
                     q, new THREE.Vector3(1, 1, 1),
                 );
                 pins.setMatrixAt(k++, m);
@@ -132,9 +133,9 @@ export function buildConnectors(mats) {
         }
         pins.instanceMatrix.needsUpdate = true;
         group.add(pins);
-        const nuts = new THREE.InstancedMesh(new THREE.CylinderGeometry(1.6, 1.6, 2.4, 6), mats.silver, 2);
-        for (const [i, dz] of [-11.5, 11.5].entries()) {
-            m.compose(new THREE.Vector3(x + 13.6, BOARD_TOP + 11.3, z + dz), q, new THREE.Vector3(1, 1, 1));
+        const nuts = new THREE.InstancedMesh(new THREE.CylinderGeometry(1.6, 1.6, 3.4, 6), mats.silver, 2);
+        for (const [i, dz] of [-12.5, 12.5].entries()) {
+            m.compose(new THREE.Vector3(x + 9.8, BOARD_TOP + 6.3, z + dz), q, new THREE.Vector3(1, 1, 1));
             nuts.setMatrixAt(i, m);
         }
         nuts.instanceMatrix.needsUpdate = true;
@@ -146,27 +147,27 @@ export function buildConnectors(mats) {
         const d = def(id);
         const [x, z] = at2(id);
         // body + cavity + key notch merged into one black mesh
-        const bodyGeo = new RoundedBoxGeometry(10.2, 9.5, 25.4, 1, 0.5);
-        const cavity = new THREE.BoxGeometry(6.6, 1.5, 21);
-        cavity.translate(0, 4.15, 0);
-        const notch = new THREE.BoxGeometry(1.4, 2.2, 1.4);
-        notch.translate(-4.6, 3.45, -11);
+        const bodyGeo = new RoundedBoxGeometry(9.2, 8.8, 20.5, 1, 0.45);
+        const cavity = new THREE.BoxGeometry(6.2, 1.4, 16.5);
+        cavity.translate(0, 3.85, 0);
+        const notch = new THREE.BoxGeometry(1.3, 2.0, 1.3);
+        notch.translate(-4.1, 3.2, -8.8);
         const merged = mergeAll([bodyGeo, cavity, notch]);
         const body = new THREE.Mesh(merged, mats.plasticBlack);
-        body.position.set(x, BOARD_TOP + 4.75, z);
+        body.position.set(x, BOARD_TOP + 4.4, z);
         body.castShadow = true;
         body.receiveShadow = true;
         body.userData = { componentId: id, kind: "boxed-header", pinId: null, polarity: null, label: `${id} config header` };
         group.add(body);
         tag(body, id, "boxed-header", `${id} config header`);
-        const pins = new THREE.InstancedMesh(new THREE.BoxGeometry(0.64, 5.5, 0.64), mats.gold, 10);
+        const pins = new THREE.InstancedMesh(new THREE.BoxGeometry(0.64, 5.2, 0.64), mats.gold, 10);
         const m = new THREE.Matrix4();
         let k = 0;
         for (let col = 0; col < 2; col += 1) {
             for (let rw = 0; rw < 5; rw += 1) {
                 m.setPosition(
                     x + (col - 0.5) * 2.54,
-                    BOARD_TOP + 7.6,
+                    BOARD_TOP + 7.2,
                     z + (rw - 2) * 2.54,
                 );
                 pins.setMatrixAt(k++, m);
@@ -237,13 +238,14 @@ export function buildConnectors(mats) {
         group.add(notch);
     }
 
-    // ---- RW contrast trimmer -----------------------------------------------------------
+    // ---- RW contrast trimmer (flush right of DISP1, real photo proportions) ---
     {
         const [x, z] = at2("RW");
-        const body = box(8.7, 6, 12.1, mats.blue, x, BOARD_TOP + 3, z, 0.4);
+        const d = def("RW");
+        const body = box(d.size[0], 6.2, d.size[1], mats.blue, x, BOARD_TOP + 3.1, z, 0.35);
         tag(body, "RW", "trimmer", "RW 10k contrast trimmer");
-        const screw = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.7, 1.6, 14), mats.brass);
-        screw.position.set(x, BOARD_TOP + 6.7, z);
+        const screw = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, 1.5, 14), mats.brass);
+        screw.position.set(x, BOARD_TOP + 6.8, z + 1.5);
         group.add(screw);
     }
 
