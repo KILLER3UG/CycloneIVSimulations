@@ -35,6 +35,10 @@ test("live 3D board smoke", async ({ page }) => {
     // The live pill appears once the batch capture hands over to live mode.
     await expect(page.locator("#tb-live-pill")).toBeVisible({ timeout: 60_000 });
 
+    // Quartus Tasks pane: once the batch capture hands over to live mode,
+    // every stage shows a finished check (no spinner left running).
+    await expect(page.locator(".tk-glyph.spin")).toHaveCount(0, { timeout: 30_000 });
+
     // Hold KEY1 (keyboard shortcut "1") — the live input must not error, and
     // the interactive board keeps rendering (FPS counter > 0; a static board
     // legitimately sleeps its loop, so check AFTER driving an input).

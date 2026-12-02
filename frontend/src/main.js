@@ -1373,20 +1373,35 @@ async function runQuartusCompilation(stage = null) {
 // Compilation Tasks pipeline: stage states + durations, mirrored on the
 // status-bar progress cell.
 let taskStartedAt = 0;
+let flowStartedAt = 0;
 function setTaskState(index, state) {
-    const durationMs = performance.now() - taskStartedAt;
+    const now = performance.now();
+    const durationMs = now - taskStartedAt;
     const durationText = state === "done" || state === "error"
         ? `${(durationMs / 1000).toFixed(2)} s` : "";
     left?.setTask?.(index, state, durationText);
+    // Master "Compile Design" row mirrors the flow like Quartus: spinner
+    // while any stage runs, then a check (or cross) with the total time.
+    const flowText = () => `${((now - flowStartedAt) / 1000).toFixed(2)} s`;
+    if (state === "run" && index === 0) {
+        flowStartedAt = now;
+        left?.setMasterState?.("run", "");
+    } else if (state === "error") {
+        left?.setMasterState?.("error", flowText());
+    } else if (state === "done" && index === TASKS.length - 1) {
+        left?.setMasterState?.("done", flowText());
+    }
     if (state === "run") {
-        taskStartedAt = performance.now();
+        taskStartedAt = now;
         status?.setProgress(Math.round((index / TASKS.length) * 100), TASKS[index]?.label);
     } else if (state === "done") {
         status?.setProgress(Math.round(((index + 1) / TASKS.length) * 100), TASKS[index]?.label);
     } else if (state === "error") {
         status?.setProgress(null, `${TASKS[index]?.label} failed`);
     }
-    if (index === TASKS.length - 1 && state === "done") status?.clearProgress();
+    if (index === TASKS.length - 1 && state === "done") {
+        status?.setProgress(100, "Full Compilation was successful");
+    }
 }
 
 // Project Navigator mirror: entity tree, file list, language + board cells.
@@ -1840,6 +1855,7 @@ async function compileAndProgram({ updateTasks = true } = {}) {
     syncLivePinBindings();
     buildBoardControls();
     if (simOwnsTasks) {
+        setTaskState(0, "done");
         setTaskState(1, "done");
         setTaskState(2, "done");
     }
@@ -1987,7 +2003,10 @@ function handleSessionMessage(msg) {
             toolbar.setRunning(false, false);
             log(wasRefresh && msg.boardImage ? "Simulation complete — board updated"
                 : `Simulation complete — ${msg.totalCycles ?? S.totalCycles} cycles`, "ok");
-            if (simOwnsTasks) {
+            // An input-flip refresh re-runs the capture: keep the original
+            // compile's stage times instead of overwriting them.
+            if (simOwnsTasks && !wasRefresh) {
+                setTaskState(3, "done");
                 setTaskState(4, "done");
                 status?.stopElapsed?.();
             }
@@ -2088,7 +2107,7 @@ function handleSessionMessage(msg) {
             safeCall(() => board?.setRunning?.(false));
             setStatus("error", msg.message || "simulation error");
             toolbar.setRunning(false, false);
-            setTaskState(4, "error");
+            if (simOwnsTasks) setTaskState(3, "error");
             status?.stopElapsed?.();
             log(`Simulation error: ${msg.message || "unknown"}`, "error");
             if (msg.errors?.length) {
