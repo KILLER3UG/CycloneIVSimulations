@@ -4,6 +4,20 @@ All notable changes to **Cyclone IV Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10] - 2026-12-03
+
+### Added
+- **Pin Planner gate for the 3D Devboard**: like a real Quartus Prime → FPGA flow, the board stays locked (overlay, disabled simulation controls) until every port has a valid, conflict-free pin. One-click **Auto-Assign Defaults**, **Import .qsf** and **Open Pin Planner** actions unlock it.
+
+### Changed
+- **Lower CPU use while simulating**: the 3D board redraws only when the live image actually changes (LEDs, 7-segment, buzzer ring, LCD), so a steady design idles at 0 fps instead of a constant 60 fps; WebGL now requests the high-performance GPU.
+- **Cheaper live sync with AI agents and external editors**: the workspace watcher polls a stat-only fingerprint and reads + hashes sources only after a file actually changes (previously every source was re-read every 0.4 s).
+- **Steadier live buzzer**: tone is accumulated across short low-latency frames, so low tones no longer stutter or drop out.
+
+### Fixed
+- Quartus **Tasks** pane during Simulate: Analysis & Synthesis and Timing Analysis no longer spin forever, the Compile Design row shows the total time, and the status bar ends on "Full Compilation was successful · 100%".
+- Notifications moved to the bottom-right so they no longer cover the 3D Devboard dock title bar and its close button.
+
 ## [0.1.9] - 2026-12-01
 
 ### Added
