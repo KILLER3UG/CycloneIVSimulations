@@ -3,6 +3,7 @@ import {
     accumulateBuzzerFreq,
     createBuzzerFreqWindow,
     resetBuzzerFreqWindow,
+    stepLiveBuzzer,
     windowBuzzerFreq,
 } from "./buzzerFreq.js";
 
@@ -77,5 +78,35 @@ describe("buzzerFreq window", () => {
         const after = windowBuzzerFreq(win, CLK);
         expect(after).toBeGreaterThan(1600 * 0.9);
         expect(after).toBeLessThan(1600 * 1.1);
+    });
+
+    it("stepLiveBuzzer stays stutter-free and exact on short low-latency frames (3000 Hz & 500 Hz)", () => {
+        // 3000 Hz on 16k-cycle frames (toggles alternates 1 / 2 — previously stuttered!)
+        const win3k = createBuzzerFreqWindow();
+        const t3k = framesFor(3000, 40, 16_000);
+        let res = { active: false, freq: 0, duty: 0 };
+        for (let i = 0; i < t3k.length; i += 1) {
+            res = stepLiveBuzzer(win3k, { toggles: t3k[i], activeCycles: 8_000 }, 16_000, CLK);
+            if (i >= 2) expect(res.active).toBe(true);
+        }
+        expect(res.freq).toBeGreaterThan(3000 * 0.97);
+        expect(res.freq).toBeLessThan(3000 * 1.03);
+
+        // 500 Hz on 16k-cycle frames (many frames have 0 toggles, some have 1!)
+        const win500 = createBuzzerFreqWindow();
+        const t500 = framesFor(500, 120, 16_000);
+        for (let i = 0; i < t500.length; i += 1) {
+            res = stepLiveBuzzer(win500, { toggles: t500[i], activeCycles: 8_000 }, 16_000, CLK);
+            if (i >= 10) expect(res.active).toBe(true);
+        }
+        expect(res.freq).toBeGreaterThan(500 * 0.96);
+        expect(res.freq).toBeLessThan(500 * 1.04);
+
+        // When tone stops (simulated silence > cutoff), buzzer cuts off cleanly
+        for (let i = 0; i < 20; i += 1) {
+            res = stepLiveBuzzer(win500, { toggles: 0, activeCycles: 0 }, 16_000, CLK);
+        }
+        expect(res.active).toBe(false);
+        expect(res.freq).toBe(0);
     });
 });

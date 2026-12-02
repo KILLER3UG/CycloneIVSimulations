@@ -80,10 +80,12 @@ export function createMaterials(profile = null) {
         // tact-key actuator caps: near-black round buttons on silver shells
         keyCap: physical({ color: 0x1f2226, roughness: 0.48, metalness: 0.04, clearcoat: 0.22, clearcoatRoughness: 0.5, envMapIntensity: 0.35 }),
 
-        // emissives (per-instance clones where needed)
+        // emissives (per-instance clones where needed): dark smoked ruby when
+        // OFF so unlit diodes contrast cleanly against their white SMD carrier,
+        // shifting to vivid saturated crimson + halo when driven ON.
         ledLens: physical({
-            color: 0xffd6d6, roughness: 0.18, metalness: 0.0, transparent: true, opacity: 0.92,
-            clearcoat: 0.8, clearcoatRoughness: 0.2, emissive: 0xff1111, emissiveIntensity: 0,
+            color: 0x3b1214, roughness: 0.22, metalness: 0.0, transparent: true, opacity: 0.94,
+            clearcoat: 0.85, clearcoatRoughness: 0.18, emissive: 0xff1818, emissiveIntensity: 0,
         }),
         segmentBase: new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
     };

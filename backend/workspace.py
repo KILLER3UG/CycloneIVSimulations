@@ -39,22 +39,24 @@ def _safe_rel_path(root: Path, rel: str) -> Path:
     return target
 
 
-def scan_workspace(dir_path: str | Path, *, max_depth: int = 3) -> Dict[str, Any]:
-    """Scan a workspace directory for HDL/Quartus source files and return a content hash version."""
+def _resolve_root(dir_path: str | Path) -> Path:
     raw = str(dir_path or "").strip()
     if not raw:
         raise ValueError("Workspace directory path is required")
     root = Path(raw).expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"Workspace directory does not exist: {raw}")
+    return root
 
+
+def _collect_sources(root: Path, max_depth: int) -> List[tuple[str, Path]]:
     found: List[tuple[str, Path]] = []
 
     def _walk(cur: Path, depth: int) -> None:
         if depth > max_depth:
             return
         try:
-            entries = list(cur.iterdir())
+            entries = list(os.scandir(cur))
         except OSError:
             return
         for entry in entries:
@@ -62,17 +64,43 @@ def scan_workspace(dir_path: str | Path, *, max_depth: int = 3) -> Dict[str, Any
                 if entry.is_dir():
                     if entry.name in IGNORED_DIRS or entry.name.startswith("."):
                         continue
-                    _walk(entry, depth + 1)
+                    _walk(Path(entry.path), depth + 1)
                 elif entry.is_file():
-                    if entry.suffix.lower() not in WORKSPACE_EXTS:
+                    if os.path.splitext(entry.name)[1].lower() not in WORKSPACE_EXTS:
                         continue
-                    rel = entry.relative_to(root).as_posix()
-                    found.append((rel, entry))
+                    path = Path(entry.path)
+                    found.append((path.relative_to(root).as_posix(), path))
             except OSError:
                 continue
 
     _walk(root, 0)
     found.sort(key=lambda item: (item[0].lower(), item[0]))
+    return found
+
+
+def workspace_fingerprint(dir_path: str | Path, *, max_depth: int = 3) -> str:
+    """Stat-only fingerprint (names, sizes, mtimes) of the workspace sources.
+
+    Reads no file contents, so the live-sync watcher can poll it cheaply and
+    only pay for a full read+hash ``scan_workspace`` when something on disk
+    actually changed (an AI agent or external editor saved a file).
+    """
+    root = _resolve_root(dir_path)
+    h = hashlib.blake2b(digest_size=16)
+    for rel, path in _collect_sources(root, max_depth):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
+        h.update(f"{rel}|{st.st_size}|{mtime_ns};".encode("utf-8"))
+    return h.hexdigest()
+
+
+def scan_workspace(dir_path: str | Path, *, max_depth: int = 3) -> Dict[str, Any]:
+    """Scan a workspace directory for HDL/Quartus source files and return a content hash version."""
+    root = _resolve_root(dir_path)
+    found = _collect_sources(root, max_depth)
 
     files: List[Dict[str, Any]] = []
     version_hasher = hashlib.sha256()

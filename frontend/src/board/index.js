@@ -30,20 +30,30 @@ import { buildConnectors } from "./connectors.js";
 import { buildHeaders } from "./headers.js";
 import { buildIO, LIT_COLOR, DARK_COLOR } from "./io.js";
 import { createLcd3d } from "./lcd3d.js";
-import { buildRoutes, frameToBoardState } from "../liveFrame.js";
+import {
+    accumulateLivePov,
+    buildRoutes,
+    createLivePovWindow,
+    frameToBoardState,
+    resetLivePovWindow,
+} from "../liveFrame.js";
 import { mulberry32, disposeObject } from "./util.js";
 
 const PRESETS = {
     // Viewing DIRECTIONS only — the distance is always computed by
     // _fitDistance() so the whole 136×106 mm board fits the visible
     // #board-area with >=15% breathing room on every side.
+    // All non-top views sit on the +Z (front/user) side of the PCB matching
+    // Foto_Rz-EasyFPGA_A2.2.jpg: DISP1 reads right-side-up & left-to-right at
+    // top-right, S1..S4 & LED1..LED4 sit closest to the user along the bottom,
+    // and PS/2 / RS232 / VGA sit on the right edge.
     top: { pos: [0, 152, 0.02], target: [0, 0, 0], up: [0, 0, -1] },
-    front: { pos: [4, 58, -122], target: [0, 0, 0], up: [0, 1, 0] },
-    iso: { pos: [84, 96, -82], target: [0, 0, 0], up: [0, 1, 0] },
-    ports: { pos: [152, 62, 8], target: [0, 0, 0], up: [0, 1, 0] },
-    // Close-ups: 7-segment / LED bank macro and the LCD glass.
-    segmacro: { pos: [58, 74, -52], target: [22, 0, -30], up: [0, 1, 0] },
-    lcd: { pos: [-58, 88, -66], target: [-34, 0, -18], up: [0, 1, 0] },
+    front: { pos: [0, 64, 122], target: [0, 0, 0], up: [0, 1, 0] },
+    iso: { pos: [38, 102, 92], target: [0, 0, 0], up: [0, 1, 0] },
+    ports: { pos: [152, 62, 18], target: [0, 0, 0], up: [0, 1, 0] },
+    // Close-ups: 7-segment / LED bank macro and the LCD glass (right-side up).
+    segmacro: { pos: [25, 52, 14], target: [25, 4, -36], up: [0, 1, 0] },
+    lcd: { pos: [-9, 48, 8], target: [-9, 4, -46], up: [0, 1, 0] },
 };
 
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -88,7 +98,7 @@ export class Board3D {
         this._dirty = true;
         this._sleeping = false;
         this._ioActive = false;
-        for (const m of ["applyCycle", "setPower", "resetVisual", "pressKey", "setDip", "pressReset", "setPreset", "zoomIn", "zoomOut", "fit", "setTheme", "applyBoardImage", "setLedTarget", "setBuzzerActive", "setDesign", "resetDisplayHold", "rebuildBoard", "setRunning", "setProfile", "focusComponent", "highlightPin", "setQuality", "setPhotoOpacity", "enablePhotoOverlay", "setDeterministic"]) {
+        for (const m of ["applyCycle", "setLiveMap", "setPower", "resetVisual", "pressKey", "setDip", "pressReset", "setPreset", "zoomIn", "zoomOut", "fit", "setTheme", "applyBoardImage", "setLedTarget", "setBuzzerActive", "setDesign", "resetDisplayHold", "rebuildBoard", "setRunning", "setProfile", "focusComponent", "highlightPin", "setQuality", "setPhotoOpacity", "enablePhotoOverlay", "setDeterministic"]) {
             const orig = this[m].bind(this);
             this[m] = (...args) => {
                 this._wake();
@@ -107,6 +117,11 @@ export class Board3D {
         // A3 ghosting: faint bleed on a tube when segments change on the same
         // edge as its digit select (no dead-time blanking). Values are 0–0.25.
         this._ghost = new Float32Array(32);
+        this._livePov = createLivePovWindow();
+        this._liveSlowScanReady = false;
+        // Fingerprint of the last painted live image: a steady design streams
+        // identical frames, and re-rendering an unchanged board is pure waste.
+        this._liveKey = "";
 
         this._initRenderer();
         this._initScene();
@@ -115,7 +130,14 @@ export class Board3D {
 
     // ------------------------------------------------------------- setup ----
     _initRenderer() {
-        this.renderer = new THREE.WebGLRenderer({ antialias: this.quality !== "performance", alpha: false });
+        this.renderer = new THREE.WebGLRenderer({
+            antialias: this.quality !== "performance",
+            alpha: false,
+            // Rendering belongs on the GPU: prefer the discrete adapter on
+            // hybrid laptops and never silently accept a slow software path.
+            powerPreference: "high-performance",
+            failIfMajorPerformanceCaveat: false,
+        });
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.0;
         // Studio Monochrome: the clear colour matches scene.background so a
@@ -410,10 +432,25 @@ export class Board3D {
         if (!led) return;
         const v = Math.min(1, Math.max(0, Number(level) || 0));
         led.level = v;
+        const isMeta = Boolean(led.metaChar);
         if (led.material) {
-            if (led.material.emissive?.setHex) led.material.emissive.setHex(0xff1e1e);
-            led.material.emissiveIntensity = v * 3.2;
-            if (led.material.color?.setRGB) led.material.color.setRGB(1, 1 - v * 0.28, 1 - v * 0.28);
+            if (led.material.emissive?.setHex) led.material.emissive.setHex(isMeta ? 0xffb020 : 0xff0d0a);
+            led.material.emissiveIntensity = v * 2.4;
+            if (led.material.color?.setRGB) {
+                if (isMeta) {
+                    led.material.color.setRGB(0.23 + v * 0.77, 0.14 + v * 0.56, 0.05);
+                } else {
+                    // Dark smoked ruby when OFF -> vivid saturated crimson when ON
+                    led.material.color.setRGB(0.22 + v * 0.78, 0.04, 0.04);
+                }
+            }
+        }
+        if (led.halo) {
+            if (led.halo.material?.color?.setHex) {
+                led.halo.material.color.setHex(isMeta ? 0xffb020 : 0xffffff);
+            }
+            if (led.halo.material) led.halo.material.opacity = v * 0.92;
+            led.halo.visible = v > 0.02;
         }
     }
 
@@ -641,7 +678,10 @@ export class Board3D {
     /** Bind the full board map (with pins) used to route live frame signals. */
     setLiveMap(boardMap, clockPeriodNs = null) {
         this._liveMap = boardMap || null;
+        this._liveKey = "";
         this._liveRoutes = null;
+        resetLivePovWindow(this._livePov);
+        this._liveSlowScanReady = false;
         const boardClockNs = 1e9 / (this.profile?.board?.clockHz || 50_000_000);
         const period = Number(clockPeriodNs);
         this._liveClockNs = Number.isFinite(period) && period > 0 ? period : boardClockNs;
@@ -650,15 +690,17 @@ export class Board3D {
 
     /**
      * Paint one live-stepping frame: LEDs from exact within-frame duty
-     * (perceptual gamma), 7-seg cells from DIG×SEG coincidence duty, U/X/Z
-     * outputs in amber probe flicker, LCD glass from the decoded state.
+     * (perceptual gamma), 7-seg cells from rolling 16 ms simulated-time POV
+     * coincidence integration (rock-steady multiplexing across short frames),
+     * U/X/Z outputs in amber probe flicker, LCD glass from the decoded state.
      */
-    applyLiveFrame(frame) {
+    applyLiveFrame(frame, opts = {}) {
         if (!this.io || !frame) return null;
         if (!this._liveRoutes) this._liveRoutes = buildRoutes(this.pinIndex, this._liveMap);
         const boardClockNs = 1e9 / (this.profile?.board?.clockHz || 50_000_000);
+        const clkNs = this._liveClockNs || boardClockNs;
         const state = frameToBoardState(frame, this._liveRoutes, {
-            digits: 4, segments: 8, clockPeriodNs: this._liveClockNs || boardClockNs,
+            digits: 4, segments: 8, clockPeriodNs: clkNs,
         });
         for (const led of state.leds) {
             const l = this.io.leds[led.index];
@@ -670,27 +712,28 @@ export class Board3D {
                 const level = 0.3 + 0.14 * Math.sin(performance.now() / 90);
                 l.target = level;
                 this._paintLed(led.index, level);
-                if (l.material?.emissive?.setHex) l.material.emissive.setHex(0xffb020);
             } else {
-                if (l.metaChar) {
-                    l.metaChar = null;
-                    if (l.material?.emissive?.setHex) l.material.emissive.setHex(0xff1e1e);
-                }
+                l.metaChar = null;
                 l.target = led.duty;
                 this._paintLed(led.index, led.duty);
             }
         }
-        // Clear any batch-capture duty accumulation so _updateIO() uses live
-        // frame coincidence, measured scan rate (<60 Hz flicker), and live
-        // unblanked-mux ghost bleed instead of a stale batch POV image.
+        // Clear any batch-capture duty accumulation and integrate live 7-seg
+        // frames over a rolling 16 ms simulated-time POV window so multiplexed
+        // tubes (e.g. 250 Hz / MUX_MAX=49_999) stay rock-steady and display all
+        // active digits simultaneously even on fast 2k-16k cycle frames.
         this._dutyTotal = 0;
-        this._scanHz = Number(state.scanHz) || 0;
+        const pov = accumulateLivePov(this._livePov, state, frame, clkNs, { digits: 4, segments: 8 });
+        this._liveSlowScanReady = pov.readyForSlowScan;
+        this._scanHz = pov.readyForSlowScan ? pov.scanHz : 0;
         const d = this.io.display;
-        const instantaneous = isInstantaneousScan(this._scanHz) && state.instSegments.length > 0;
+        const instantaneous = pov.readyForSlowScan
+            && isInstantaneousScan(this._scanHz)
+            && pov.instSegments.length > 0;
         for (let i = 0; i < 32; i += 1) {
-            const dutyVal = i < state.segments.length ? state.segments[i] : 0;
-            const instVal = i < state.instSegments.length ? state.instSegments[i] : dutyVal;
-            this._ghost[i] = i < state.ghosts.length ? state.ghosts[i] : 0;
+            const dutyVal = i < pov.segments.length ? pov.segments[i] : 0;
+            const instVal = i < pov.instSegments.length ? pov.instSegments[i] : dutyVal;
+            this._ghost[i] = i < pov.ghosts.length ? pov.ghosts[i] : 0;
             d.segHold[i] = dutyVal;
             d.segTarget[i] = instVal;
             d.segCurrent[i] = instantaneous ? instVal : dutyVal;
@@ -698,15 +741,33 @@ export class Board3D {
         this._paintDisplay();
         this._liveMeta = state.metas;
         this._liveBuzzer = state.buzzer;
-        // SP1 pulse ring follows the DECODED live tone: a passive speaker
-        // sounds only while the pin toggles (mode "tone"); a steady DC level
-        // is silence on this board. Without this the ring never lights in
-        // live mode (the batch path's setBuzzerActive is not called here).
-        const toneOn = state.buzzer?.mode === "tone";
+        // SP1 pulse ring follows the accumulated live tone when supplied by
+        // the caller (prevents single-frame 1-toggle flicker), falling back to
+        // the per-frame buzzer decode for standalone callers/tests.
+        const toneOn = typeof opts.buzzerActive === "boolean"
+            ? opts.buzzerActive
+            : (state.buzzer?.mode === "tone");
         this.io.buzzer.on = toneOn;
         this._setBuzzerVisual(toneOn, true);
         if (this.lcd3d && frame.lcd) this.lcd3d.update(frame.lcd);
+        const key = this._liveVisualKey(frame);
+        if (key !== this._liveKey) {
+            this._liveKey = key;
+            this._wake();
+        }
         return state;
+    }
+
+    /** Cheap fingerprint of everything applyLiveFrame paints. */
+    _liveVisualKey(frame) {
+        const q = (v) => Math.round((Number(v) || 0) * 255);
+        let k = this.power ? "P" : "p";
+        for (const l of this.io.leds) k += `${q(l.level)}${l.metaChar ? "m" : ""},`;
+        const d = this.io.display;
+        for (let i = 0; i < 32; i += 1) k += `${q(d.segCurrent[i])}.${q(this._ghost[i])},`;
+        k += this.io.buzzer.on ? "B" : "b";
+        if (frame.lcd) k += JSON.stringify(frame.lcd);
+        return k;
     }
 
     /** Live meta-probe list (U/X/Z pins) for hover tooltips. */
@@ -744,6 +805,7 @@ export class Board3D {
     }
 
     resetVisual() {
+        this._liveKey = "";
         if (!this.io) return;
         this.io.keys.forEach((k) => { k.pressed = false; });
         this.io.dip.forEach((l) => { l.on = false; });
@@ -778,6 +840,8 @@ export class Board3D {
         this._lastCycleTime = null;
         this._lastCycleDt = 0;
         this._ghost.fill(0);
+        if (this._livePov) resetLivePovWindow(this._livePov);
+        this._liveSlowScanReady = false;
     }
 
     // -------------------------------------------------------- interaction ----
@@ -1028,7 +1092,10 @@ export class Board3D {
     _loop = () => {
         if (this._disposed) return;
         const now = performance.now();
-        const animating = this.running || this._tween;
+        // Only camera tweens animate on their own. A running simulation
+        // wakes the loop through applyCycle/applyLiveFrame when (and only
+        // when) the board image changes, so a steady design idles at 0 fps.
+        const animating = this._tween;
         if (!this._dirty && !animating && !this._ioActive) {
             if (now - this._lastActive > 1500) {
                 this._sleeping = true;
@@ -1213,11 +1280,11 @@ export class Board3D {
         if (this._buzzerRing || !this.io?.buzzer || !this.boardGroup) return;
         const p = this.io.buzzer.body.position;
         const ring = new THREE.Mesh(
-            new THREE.RingGeometry(8.2, 9.6, 40),
+            new THREE.RingGeometry(8.0, 9.6, 40),
             new THREE.MeshBasicMaterial({
-                // Studio-red hardware accent (was off-palette cyan): HDR
-                // multiplier lets the pulse ring bloom softly like the tubes.
-                color: new THREE.Color(0xff3b30).multiplyScalar(12),
+                // Saturated studio red calibrated for ACESFilmicToneMapping
+                // (avoids clipping/desaturating to cream-white under OutputPass).
+                color: new THREE.Color().setRGB(2.0, 0.06, 0.04),
                 transparent: true, opacity: 0,
                 side: THREE.DoubleSide, depthWrite: false, depthTest: false,
             }),

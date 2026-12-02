@@ -951,13 +951,27 @@ export function createSidebar(root, h) {
         search.dispatchEvent(new Event("input"));
     }
 
+    function applyBoardDefaults() {
+        if (!nodes.length) return false;
+        assignments = suggestBoardDefaults(nodes, profile, assignments);
+        persistAndNotify();
+        renderPinPlanner();
+        h.log?.(`Applied board default pins for ${entity?.name || "top entity"}`, "ok");
+        return true;
+    }
+
+    function triggerQsfImport() {
+        const inp = panes.pinmap.querySelector("#pp-qsf-file");
+        if (inp) inp.click();
+    }
+
     renderPeripherals();
     renderPinPlanner();
 
     return {
         setProfile, setEntity, setExamples, setLiveValues, setFilter,
         setPeripherals, setKeyStateReader: (fn) => { keyStateReader = fn || (() => []); paintLive(); },
-        getPinPlan, importQsfText, showTab,
+        getPinPlan, importQsfText, applyBoardDefaults, triggerQsfImport, showTab,
         setCollapsed, expand, root,
     };
 }

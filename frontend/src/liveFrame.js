@@ -232,3 +232,131 @@ export function reduceUartBytes(prev, incoming, cap = 4096) {
     const merged = [...(prev || []), ...(incoming || [])].map((b) => Number(b) & 0xff);
     return merged.length > cap ? merged.slice(merged.length - cap) : merged;
 }
+
+// ---------------------------------------------------------------------------
+// Simulated-time sliding POV window for 7-segment live frames.
+//
+// Low-latency live frames can be short (2k..60k cycles = 0.04..1.2 ms), which
+// is SHORTER than one full 4-digit scan cycle (typically 200k cycles = 4 ms
+// at 250 Hz, e.g. MUX_MAX = 49_999). Integrating DIG×SEG coincidence, digit
+// edges, and ghost counts over a rolling ~16 ms simulated-time window (human
+// eye 60 Hz persistence-of-vision window) keeps fast multiplexers rock-steady
+// with all active tubes visible simultaneously, while preserving:
+//   * 0-frame turn-on lag (blank -> lit flushes stale all-zero history)
+//   * accurate multi-frame scanHz (detects genuine <60 Hz slow-scan flicker)
+//   * clean turn-off once the display stops driving for ~16 ms sim time.
+// ---------------------------------------------------------------------------
+export const POV_WINDOW_NS = 16_000_000; // 16 ms simulated time (~1/60 s retina POV)
+const POV_MAX_FRAMES = 256;
+
+export function createLivePovWindow() {
+    return { frames: [], totalNs: 0, totalCycles: 0 };
+}
+
+export function resetLivePovWindow(win) {
+    if (!win) return;
+    win.frames = [];
+    win.totalNs = 0;
+    win.totalCycles = 0;
+}
+
+/**
+ * Feed one decoded live frame's 7-seg state into the rolling simulated-time
+ * POV window and return the integrated `{ segments, instSegments, ghosts,
+ * scanHz, readyForSlowScan }` for rendering.
+ */
+export function accumulateLivePov(win, state, rawFrame, clockPeriodNs = 20, opts = {}) {
+    const windowNs = Number(opts.windowNs) > 0 ? Number(opts.windowNs) : POV_WINDOW_NS;
+    const nCells = (opts.digits ?? 4) * (opts.segments ?? 8);
+    const cycles = Math.max(1, Number(state?.cycles ?? rawFrame?.cycles) || 1);
+    const clkNs = Number(clockPeriodNs) > 0 ? Number(clockPeriodNs) : 20;
+    const simNs = cycles * clkNs;
+
+    const segs = state?.segments || [];
+    const ghosts = state?.ghosts || [];
+    const inst = state?.instSegments || [];
+    const digEdges = Number(rawFrame?.digEdges) || 0;
+
+    let frameHasLit = false;
+    for (let i = 0; i < nCells; i += 1) {
+        if ((segs[i] || 0) > 0) { frameHasLit = true; break; }
+    }
+
+    // Blank -> lit transition: drop stale all-zero frames so pressing a key
+    // lights the 7-segment display immediately on the first probe frame
+    // instead of averaging 2k lit cycles against 800k prior blank cycles.
+    if (frameHasLit && win.frames.length > 0) {
+        const hadAnyLit = win.frames.some((f) => f.hasLit);
+        if (!hadAnyLit) {
+            win.frames = [];
+            win.totalNs = 0;
+            win.totalCycles = 0;
+        }
+    }
+
+    win.frames.push({
+        cycles,
+        simNs,
+        digEdges,
+        hasLit: frameHasLit,
+        segs: segs.slice(0, nCells),
+        ghosts: ghosts.slice(0, nCells),
+    });
+    win.totalNs += simNs;
+    win.totalCycles += cycles;
+
+    // Trim oldest frames while remaining window still covers windowNs.
+    while (win.frames.length > 1) {
+        const oldest = win.frames[0];
+        if (win.frames.length > POV_MAX_FRAMES || (win.totalNs - oldest.simNs) >= windowNs) {
+            win.frames.shift();
+            win.totalNs -= oldest.simNs;
+            win.totalCycles -= oldest.cycles;
+        } else {
+            break;
+        }
+    }
+
+    const segments = new Array(nCells).fill(0);
+    const outGhosts = new Array(nCells).fill(0);
+    let totalDigEdges = 0;
+    const denom = Math.max(1, win.totalCycles);
+    for (const f of win.frames) {
+        totalDigEdges += f.digEdges;
+        const w = f.cycles / denom;
+        for (let i = 0; i < nCells; i += 1) {
+            segments[i] += (f.segs[i] || 0) * w;
+            outGhosts[i] += (f.ghosts[i] || 0) * w;
+        }
+    }
+    for (let i = 0; i < nCells; i += 1) {
+        segments[i] = Math.min(1, Math.max(0, segments[i]));
+        outGhosts[i] = Math.min(0.25, Math.max(0, outGhosts[i]));
+    }
+
+    // Count active digits across the full integrated window for accurate scanHz.
+    const nDig = opts.digits ?? 4;
+    const nSeg = opts.segments ?? 8;
+    let activeDigs = 0;
+    for (let d = 0; d < nDig; d += 1) {
+        for (let s = 0; s < nSeg; s += 1) {
+            if (segments[d * nSeg + s] > 0.001) { activeDigs += 1; break; }
+        }
+    }
+    const windowS = win.totalNs * 1e-9;
+    const scanHz = (totalDigEdges > 0 && windowS > 0)
+        ? Math.round(((totalDigEdges / Math.max(1, activeDigs)) / windowS) * 10) / 10
+        : 0;
+    // Only trust a <60 Hz slow-scan verdict once the window has observed at
+    // least one full 16 ms retina frame (or >= 2 digit transitions) so short
+    // startup/probe chunks never trigger false instantaneous flicker.
+    const readyForSlowScan = win.totalNs >= windowNs || totalDigEdges >= 2;
+
+    return {
+        segments,
+        instSegments: inst,
+        ghosts: outGhosts,
+        scanHz,
+        readyForSlowScan,
+    };
+}

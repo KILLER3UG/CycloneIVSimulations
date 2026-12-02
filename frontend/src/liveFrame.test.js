@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+    accumulateLivePov,
+    createLivePovWindow,
     frameToBoardState,
     ledPerceivedDuty,
     classifyValue,
@@ -251,5 +253,35 @@ describe("active-low RZ-EasyFPGA A2.2 polarity in live mode", () => {
         expect(s.ghosts[8]).toBeCloseTo(0.08, 4);
         expect(s.ghosts[9]).toBeCloseTo(0.25, 4);
         expect(s.ghosts[0]).toBe(0);
+    });
+
+    it("keeps 250 Hz multiplexed 7-segment tubes rock-steady across short low-latency frames", () => {
+        const win = createLivePovWindow();
+        const blank = new Array(32).fill(0);
+        const dig3D = new Array(32).fill(0);
+        // DIG3 (leftmost, cells 24..31) displaying 'd' (b,c,d,e,g = 25,26,27,28,30)
+        for (const idx of [25, 26, 27, 28, 30]) dig3D[idx] = 1;
+
+        // Prior idle blank frames
+        accumulateLivePov(win, { cycles: 16000, segments: blank, ghosts: blank, instSegments: blank }, { digEdges: 0 }, 20);
+        // Key press -> immediate probe frame (2000 cycles) must light DIG3 right away!
+        const first = accumulateLivePov(win, { cycles: 2000, segments: dig3D, ghosts: blank, instSegments: dig3D }, { digEdges: 1 }, 20);
+        expect(first.segments[25]).toBeCloseTo(1.0, 3);
+
+        // Simulate 4 full 250 Hz scan cycles (each 50k on + 150k off) chopped into 25k-cycle chunks
+        let latest = first;
+        for (let scan = 0; scan < 4; scan += 1) {
+            latest = accumulateLivePov(win, { cycles: 25000, segments: dig3D, ghosts: blank, instSegments: dig3D }, { digEdges: 1 }, 20);
+            latest = accumulateLivePov(win, { cycles: 25000, segments: dig3D, ghosts: blank, instSegments: dig3D }, { digEdges: 0 }, 20);
+            for (let off = 0; off < 6; off += 1) {
+                latest = accumulateLivePov(win, { cycles: 25000, segments: blank, ghosts: blank, instSegments: blank }, { digEdges: 0 }, 20);
+                // Even during the 150k-cycle off-slots, POV keeps DIG3 steadily lit (never blinks to 0)!
+                expect(latest.segments[25]).toBeGreaterThan(0.2);
+            }
+        }
+        // Converged 25% duty (1-of-4 mux) and ~250 Hz full-scan refresh rate
+        expect(latest.segments[25]).toBeCloseTo(0.25, 1);
+        expect(latest.scanHz).toBeGreaterThan(200);
+        expect(latest.scanHz).toBeLessThan(300);
     });
 });

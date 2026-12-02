@@ -280,12 +280,26 @@ def map_board(
         # Scalar ports outside the classified groups (textbook "s1".."s4" key
         # inputs, "led2"-style scalars, a bare "reset") get the alias resolver
         # too, so designs that avoid vendor bus names still map to real pins.
+        led_pins_set = {str(p).upper() for p in BOARD.get("leds", {}).get("pins", [])}
+        dig_pins_set = {str(p).upper() for p in BOARD.get("displays", {}).get("pins", {}).get("DIG", [])}
+        seg_pins_set = {str(p).upper() for p in BOARD.get("displays", {}).get("pins", {}).get("SEG", [])}
+        btn_pins_set = {str(p).upper() for p in BOARD.get("buttons", {}).get("pins", [])}
         for port in entity.ports:
             if port.name in ports_with_pins:
                 continue
             match = resolve_port_pins(port.name, _classify_port(port.name))
             if match:
-                pins[port.name] = match[: port_width.get(port.name, len(match))]
+                resolved = match[: port_width.get(port.name, len(match))]
+                pins[port.name] = resolved
+                up = [str(p).upper() for p in resolved]
+                if any(p in led_pins_set for p in up) and port.name not in board.leds:
+                    board.leds.append(port.name)
+                if any(p in dig_pins_set for p in up) and port.name not in board.digits:
+                    board.digits.append(port.name)
+                if any(p in seg_pins_set for p in up) and port.name not in board.displays:
+                    board.displays.append(port.name)
+                if any(p in btn_pins_set for p in up) and port.name not in board.buttons:
+                    board.buttons.append(port.name)
     board.pins = pins
     board.profile = BOARD["name"]
     board.clock_hz = BOARD["clockHz"]

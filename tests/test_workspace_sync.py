@@ -83,3 +83,26 @@ def test_workspace_rest_and_websocket_push_on_external_edit(tmp_path):
         assert j_files["ok"] is True
         assert j_files["selectedFiles"] == ["buzzb.vhd"]
         assert Path(j_files["dir"]).resolve() == ws.resolve()
+
+
+def test_workspace_fingerprint_is_stat_only_and_tracks_edits(tmp_path):
+    from backend.workspace import workspace_fingerprint
+    import os
+
+    ws = tmp_path / "fp"
+    write_workspace_files(ws, [{"name": "top.vhd", "content": "-- a\n"}])
+    fp1 = workspace_fingerprint(ws)
+    assert fp1 == workspace_fingerprint(ws)  # stable when nothing changed
+
+    # Non-HDL files and ignored dirs never disturb the fingerprint.
+    (ws / "notes.txt").write_text("x", encoding="utf-8")
+    (ws / "db").mkdir()
+    (ws / "db" / "junk.vhd").write_text("x", encoding="utf-8")
+    assert workspace_fingerprint(ws) == fp1
+
+    # An external (AI agent / editor) save changes it.
+    target = ws / "top.vhd"
+    target.write_text("-- changed by agent\n", encoding="utf-8")
+    st = target.stat()
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    assert workspace_fingerprint(ws) != fp1

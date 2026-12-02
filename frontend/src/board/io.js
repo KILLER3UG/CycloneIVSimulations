@@ -12,18 +12,18 @@ import { createCanvas, canvasTexture } from "./util.js";
 // layout.js (SEG_BIT_MAP_FALLBACK is the single exported fallback).
 const SEG_OFFSETS = {
     a: [0, -4.4, "h"], b: [2.4, -2.2, "v"], c: [2.4, 2.2, "v"], d: [0, 4.4, "h"],
-    e: [-2.4, 2.2, "v"], f: [-2.4, -2.2, "v"], g: [0, 0, "h"], dp: [3.7, 5.6, "dp"],
+    e: [-2.4, 2.2, "v"], f: [-2.4, -2.2, "v"], g: [0, 0, "h"], dp: [3.15, 4.5, "dp"],
 };
 // real 0.36" digits lean the segment ring like an italic numeral (top to the
 // right): shear x by −k·z, tilt the vertical bars by the same angle
 const DIGIT_SLEW = 0.14;
-// HDR studio-red → feeds bloom. Built directly in the linear working space:
-// the red channel is pushed far past the key-lit whites' luminance so the
-// bloom high-pass separates the tubes/silkscreen cleanly, while g/b stay at
-// the shipped studio-red hue (0xff2b2b) instead of washing out to salmon.
-export const LIT_COLOR = new THREE.Color().setRGB(13.0, 0.126, 0.126);
-// unlit segments read as a recessed near-black diffuser on the charcoal housing
-export const DARK_COLOR = new THREE.Color(0x18191c);
+// Saturated studio LED crimson calibrated for ACESFilmicToneMapping without
+// bloom: pushing R to 13.0 desaturated into pale yellow-cream under OutputPass,
+// whereas (2.2, 0.035, 0.025) renders as crisp, unmistakably vivid red LEDs.
+export const LIT_COLOR = new THREE.Color().setRGB(2.2, 0.035, 0.025);
+// unlit segments read as a subtle pale-grey diffuser on the dark charcoal face
+// (matching Foto_Rz-EasyFPGA_A2.2.jpg 3461BS unlit segments)
+export const DARK_COLOR = new THREE.Color(0x3a3e44);
 
 export function buildIO(mats, {
     pinIndex, segBitMap = SEG_BIT_MAP_FALLBACK, ledMeta = null, seed = 42,
@@ -183,8 +183,20 @@ export function buildIO(mats, {
     })();
 
     // ------------------------------------------------------------------- LEDs
-    // Crisp white SMD carrier frames + emissive diode lenses (matching the
-    // real RZ-EasyFPGA A2.2 LED1..LED4 bank between U6 SDRAM and S1).
+    // Crisp white SMD carrier frames + emissive diode lenses + soft radial glow
+    // halos (matching the real RZ-EasyFPGA A2.2 LED1..LED4 bank).
+    const ledGlowTex = (() => {
+        const c = createCanvas(64, 64);
+        const ctx = c.getContext("2d");
+        const grad = ctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+        grad.addColorStop(0.0, "rgba(255, 36, 20, 0.95)");
+        grad.addColorStop(0.4, "rgba(255, 16, 10, 0.58)");
+        grad.addColorStop(0.78, "rgba(220, 8, 6, 0.16)");
+        grad.addColorStop(1.0, "rgba(220, 0, 0, 0.0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 64, 64);
+        return canvasTexture(c);
+    })();
     const leds = [];
     for (let i = 0; i < ledCount; i += 1) {
         const def = defOf(`LED${i + 1}`, dyn?.leds?.[i]);
@@ -201,7 +213,7 @@ export function buildIO(mats, {
         carrier.position.set(x, BOARD_TOP + 0.28, z);
         group.add(carrier);
         const material = mats.ledLens.clone();
-        material.emissive.setHex(0xff1e1e);
+        material.emissive.setHex(0xff1818);
         material.emissiveIntensity = 0;
         const lens = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.75, 2.2), material);
         lens.position.set(x, BOARD_TOP + 0.62, z);
@@ -211,8 +223,24 @@ export function buildIO(mats, {
             polarity: entry ? entry.polarity : "active-low", label: `LED${i + 1}${dual}`,
         };
         group.add(lens);
+        const haloMat = new THREE.MeshBasicMaterial({
+            map: ledGlowTex,
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0,
+            depthWrite: false,
+            toneMapped: false,
+            blending: THREE.NormalBlending,
+            side: THREE.DoubleSide,
+        });
+        const halo = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 4.6), haloMat);
+        halo.rotation.x = -Math.PI / 2;
+        halo.position.set(x, BOARD_TOP + 1.06, z);
+        halo.renderOrder = 6;
+        halo.visible = false;
+        group.add(halo);
         pickables.push(lens);
-        leds.push({ lens, material, level: 0, target: 0 });
+        leds.push({ lens, material, halo, level: 0, target: 0 });
         probePoints.push({
             pinId: entry ? entry.pinId : null, componentId: `LED${i + 1}`,
             position: new THREE.Vector3(x, BOARD_TOP + 1.4, z),
@@ -267,7 +295,7 @@ export function buildIO(mats, {
                 const sz = oz;
                 const rot = kind === "v" ? Math.PI / 2 - DIGIT_SLEW : 0;
                 q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rot);
-                const s = kind === "dp" ? new THREE.Vector3(0.5, 1, 0.55) : new THREE.Vector3(1, 1, 1);
+                const s = kind === "dp" ? new THREE.Vector3(0.24, 1, 1.0) : new THREE.Vector3(1, 1, 1);
                 pos.set(x + digitX + sx, BOARD_TOP + 7.82, z + sz);
                 m.compose(pos, q, s);
                 segInst.setMatrixAt(d * 8 + bit, m);

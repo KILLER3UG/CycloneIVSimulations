@@ -104,6 +104,19 @@
                         <button class="btn" id="backend-retry" type="button">Retry</button>
                     </div>
                 </main>
+                <div id="board-pin-lock" class="board-pin-lock" role="region" aria-label="Pin configuration required">
+                    <div class="bpl-card">
+                        <div class="bpl-badge" id="bpl-badge">0 / 0 pins configured</div>
+                        <h3 class="bpl-title" id="bpl-title">Configure Pins to Access 3D Devboard</h3>
+                        <p class="bpl-desc" id="bpl-desc">Assign every port to a physical EP4CE6E22C8 pin in the Pin Planner (or import a <code>.qsf</code>) before using the board.</p>
+                        <div class="bpl-missing hidden" id="bpl-missing"></div>
+                        <div class="bpl-actions">
+                            <button type="button" class="bpl-btn bpl-primary" id="bpl-open-planner">Open Pin Planner</button>
+                            <button type="button" class="bpl-btn" id="bpl-import-qsf">Import .qsf</button>
+                            <button type="button" class="bpl-btn" id="bpl-auto-defaults">Auto-Assign Defaults</button>
+                        </div>
+                    </div>
+                </div>
             </div>
             <div id="rd-periph" class="rd-pane hidden"><div id="sidebar-host"></div></div>
             <div id="rd-boardimport" class="rd-pane hidden"></div>

@@ -25,7 +25,7 @@ import { resolveCurrentVersion, runUpdateFlow, updatesSupported } from "./update
 import { buildVcd } from "./vcdExport.js";
 import { createTerminalController } from "./ui/terminal.js";
 import { resolveFileDir } from "./ui/terminalPath.js";
-import { pinPlanHasAssignments } from "./pinPlanGate.js";
+import { evaluateBoardPinGate, pinPlanHasAssignments } from "./pinPlanGate.js";
 import { createMenuBar } from "./ui/menuBar.js";
 import { createLeftDock, TASKS } from "./ui/leftDock.js";
 import { createStatusBar } from "./ui/statusBar.js";
@@ -34,9 +34,9 @@ import { openSettingsDialog, showMissingQuartusError } from "./ui/settingsDialog
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-    accumulateBuzzerFreq,
     createBuzzerFreqWindow,
     resetBuzzerFreqWindow,
+    stepLiveBuzzer,
 } from "./buzzerFreq.js";
 
 const store = createStore();
@@ -70,6 +70,8 @@ S.uartLiveBytes = [];
 S.liveVga = null;
 S.workspaceDir = "";
 S.workspaceVersion = "";
+S.boardPinLocked = true;
+S.boardPinGate = null;
 
 let board = null;
 let interactions = null;
@@ -212,10 +214,11 @@ function initBoard() {
         board.mount();
         board.setPreset("iso");
         interactions = createInteractions(board, host, {
-            onPowerToggle: togglePower,
-            onDipToggle: toggleDip,
-            onKeyPress: (index, down) => setPhysicalKeyPressed(index, down),
+            onPowerToggle: () => { if (!S.boardPinLocked) togglePower(); },
+            onDipToggle: (idx) => { if (!S.boardPinLocked) toggleDip(idx); },
+            onKeyPress: (index, down) => { if (!S.boardPinLocked) setPhysicalKeyPressed(index, down); },
             onResetPress: (down) => {
+                if (S.boardPinLocked) return;
                 if (S.liveActive) {
                     S.liveResetPending = !!down;
                     safeCall(() => session?.liveInput?.({
@@ -337,9 +340,11 @@ function applyStimulusEntry(entry) {
 // One channel changed. Resolve synchronously whenever the pre-computed map
 // covers the resulting mask; otherwise fall back to one cancellable request.
 function handleChannelChange(changedKind, idx, newVal, prevVal) {
+    if (S.boardPinLocked) return;
     const i = Number(idx) || 0;
     if (changedKind === "key") S.keyState[i] = !!newVal;
     else S.dipState[i] = !!newVal;
+    audioSettle(safeCall(() => audio.ensure?.()));
 
     // 0 ms visual feedback.
     const btnCount = S.boardProfile?.board?.buttons?.pins?.length || 0;
@@ -535,6 +540,76 @@ function resizeBoardSoon() {
     requestAnimationFrame(() => board?._resize?.());
     setTimeout(() => board?._resize?.(), 60);
 }
+function refreshBoardPinGate() {
+    const gate = evaluateBoardPinGate(sidebar?.getPinPlan?.());
+    const wasLocked = !!S.boardPinLocked;
+    S.boardPinGate = gate;
+    S.boardPinLocked = !gate.allowed;
+
+    const rdBoard = $("rd-board");
+    const overlay = $("board-pin-lock");
+    if (rdBoard) rdBoard.classList.toggle("board-locked", !gate.allowed);
+    if (overlay) overlay.classList.toggle("hidden", gate.allowed);
+
+    const simBar = $("sim-bar");
+    if (simBar) {
+        simBar.querySelectorAll("button, select, input").forEach((el) => {
+            el.disabled = !gate.allowed;
+        });
+    }
+    if (board?.controls) {
+        board.controls.enabled = gate.allowed;
+    }
+
+    if (!gate.allowed) {
+        const badge = $("bpl-badge");
+        const title = $("bpl-title");
+        const desc = $("bpl-desc");
+        const missing = $("bpl-missing");
+        const autoBtn = $("bpl-auto-defaults");
+        if (badge) {
+            badge.classList.toggle("err", gate.reason === "errors");
+            badge.textContent = gate.reason === "no-entity"
+                ? "No design ports loaded"
+                : gate.reason === "errors"
+                    ? `${gate.errorCount} pin error${gate.errorCount > 1 ? "s" : ""}`
+                    : `${gate.assigned} / ${gate.total} pins configured`;
+        }
+        if (title) {
+            title.textContent = gate.reason === "errors"
+                ? "Fix Pin Planner Conflicts to Unlock Board"
+                : "Configure Pins to Access 3D Devboard";
+        }
+        if (desc) {
+            desc.textContent = gate.summary;
+        }
+        if (missing) {
+            if (gate.reason === "errors" && gate.firstError) {
+                missing.textContent = gate.firstError;
+                missing.classList.remove("hidden");
+            } else if (gate.missingNodes.length) {
+                const shown = gate.missingNodes.slice(0, 10).join(", ");
+                const more = gate.missingNodes.length > 10 ? ` (+${gate.missingNodes.length - 10} more)` : "";
+                missing.textContent = `Unassigned: ${shown}${more}`;
+                missing.classList.remove("hidden");
+            } else {
+                missing.textContent = "";
+                missing.classList.add("hidden");
+            }
+        }
+        if (autoBtn) {
+            autoBtn.classList.toggle("hidden", gate.reason === "no-entity");
+        }
+        if (!wasLocked && (S.liveActive || S.running || S.paused)) {
+            stopSession();
+            safeCall(() => board?.resetVisual?.());
+            setStatus("idle");
+            log(`3D Devboard locked — ${gate.summary}`, "warn");
+        }
+    }
+    return gate;
+}
+
 function syncPlannerToTopContext(ctx) {
     if (ctx?.entityObj) {
         if (sidebar) {
@@ -546,6 +621,7 @@ function syncPlannerToTopContext(ctx) {
         sidebar?.setEntity?.(null);
         left?.setHierarchy?.(null);
     }
+    refreshBoardPinGate();
 }
 function syncPlannerToActiveTop() { syncPlannerToTopContext(editor?.getTopContext?.()); }
 function log(text, level = "info") { bottom?.log?.(text, level); }
@@ -591,6 +667,23 @@ function initComponents() {
     });
     $("btn-right-collapse")?.addEventListener("click", () => toggleRight());
     $("right-expand-strip")?.addEventListener("click", () => toggleRight());
+    $("bpl-open-planner")?.addEventListener("click", () => {
+        setCenterTab("pinmap");
+    });
+    $("bpl-import-qsf")?.addEventListener("click", () => {
+        setCenterTab("pinmap");
+        sidebar?.triggerQsfImport?.();
+    });
+    $("bpl-auto-defaults")?.addEventListener("click", () => {
+        sidebar?.applyBoardDefaults?.();
+        const gate = refreshBoardPinGate();
+        if (gate.allowed) {
+            toast(`All ${gate.total} pins configured — 3D Devboard unlocked`, { kind: "ok" });
+        } else {
+            setCenterTab("pinmap");
+            toast(gate.summary, { kind: "warn" });
+        }
+    });
 
     menu = createMenuBar($("menubar"), { onAction: handleMenuAction });
     left = createLeftDock($("navigator-host"), $("tasks-host"), {
@@ -742,7 +835,10 @@ function initComponents() {
         onHighlightPin: (pinId) => { if (!board?.highlightPin?.(pinId)) toast(`Pin ${pinId} is not mapped`, { kind: "info" }); },
         onExample: (id) => loadExample(id),
         onRun: () => compileAndProgram(),
-        onPinAssignmentsChanged: () => { if (S.programmed && S.compileResult?.ok) syncLivePinBindings(); },
+        onPinAssignmentsChanged: () => {
+            if (S.programmed && S.compileResult?.ok) syncLivePinBindings();
+            refreshBoardPinGate();
+        },
         onImportBoard: (manifest) => importCustomBoard(manifest),
         log: (t, l) => log(t, l),
     });
@@ -1320,7 +1416,13 @@ function setTheme() {
 function toggleTheme() { /* Quartus Prime Standard Edition light theme */ }
 
 // ------------------------------------------------------------------ power --
-function togglePower() { setPower(!S.power); }
+function togglePower() {
+    if (S.boardPinLocked) {
+        toast("Configure all pins in Pin Planner to access the 3D Devboard", { kind: "warn" });
+        return;
+    }
+    setPower(!S.power);
+}
 function setPower(on) {
     S.power = !!on;
     S.powered = S.power;
@@ -1374,6 +1476,7 @@ function applyProfile(data) {
     safeCall(() => status?.setBoard?.(`${b.name || S.activeBoardId || "—"} · ${device.part || ""}`));
     buildBoardControls();
     stats?.update(S);
+    refreshBoardPinGate();
     return profile;
 }
 
@@ -1557,7 +1660,7 @@ function applyKeyDefaultsToEditor(entityObj, pinPlan) {
 function syncLivePinBindings() {
     const keyPins = keyPinList();
     const plan = sidebar.getPinPlan();
-    if (S.compileBoard) {
+    if (S.compileBoard && pinPlanHasAssignments(plan)) {
         S.compileBoard.pins = {};
         for (const [port, arr] of Object.entries(plan.portPins || {})) S.compileBoard.pins[port] = [...arr];
     }
@@ -1656,6 +1759,13 @@ async function compileAndProgram({ updateTasks = true } = {}) {
     }
     syncPlannerToTopContext({ entityObj: plan.topEntityObj, topFile: plan.topFile });
     const pinPlan = sidebar.getPinPlan();
+    const gate = refreshBoardPinGate();
+    if (!gate.allowed) {
+        log(`3D Devboard locked: ${gate.summary}`, "warn");
+        toast(`Configure pins in Pin Planner first (${gate.assigned}/${gate.total})`, { kind: "warn" });
+        if (simOwnsTasks) setCenterTab("pinmap");
+        return;
+    }
     const preErrors = [...plan.missingErrors, ...pinPlan.validation.errors];
     const pinWarnings = [...pinPlan.validation.warnings];
     if (preErrors.length) {
@@ -1893,6 +2003,7 @@ function handleSessionMessage(msg) {
             S.livePace = msg.pace || "max";
             S.liveCyclesTotal = 0;
             S.liveFrames = 0;
+            resetBuzzerFreqWindow(S._bzFreqWin);
             if (msg.clockPeriodNs) S.clockPeriodNs = Number(msg.clockPeriodNs) || S.clockPeriodNs;
             if (msg.board) {
                 S.compileBoard = { ...(S.compileBoard || {}), ...msg.board };
@@ -2011,6 +2122,7 @@ function stopSession() {
     driveBuzzer(false, 0, 0);
 }
 function togglePause() {
+    if (S.boardPinLocked) return;
     if (S.paused) {
         S.paused = false;
         safeCall(() => session?.resume?.());
@@ -2089,7 +2201,16 @@ function handleLiveFrame(msg) {
         }, 512));
     }
     safeCall(() => toolbar?.pulseClockDot?.());
-    safeCall(() => board?.applyLiveFrame?.(msg));
+    // Buzzer: passive speaker — accumulate toggles/cycles across frames so
+    // short low-latency frames (2k–16k cycles) and low tones (e.g. 500 Hz)
+    // never stutter or drop out, while cutting cleanly when simulated silence
+    // exceeds the tone's half-period gap.
+    if (!S._bzFreqWin) S._bzFreqWin = createBuzzerFreqWindow();
+    const bzRes = msg.buzzer
+        ? stepLiveBuzzer(S._bzFreqWin, msg.buzzer, Math.max(1, msg.cycles), S.clockPeriodNs || 20)
+        : { active: false, freq: 0, duty: 0 };
+    const buzzerPlaying = !!(bzRes.active && canPlayBuzzer());
+    safeCall(() => board?.applyLiveFrame?.(msg, { buzzerActive: buzzerPlaying }));
     // Live peripheral panels: decoded UART bytes + the VGA framebuffer.
     if (msg.uartBytes?.length) {
         S.uartLiveBytes = reduceUartBytes(S.uartLiveBytes, msg.uartBytes);
@@ -2111,21 +2232,11 @@ function handleLiveFrame(msg) {
         S._liveSpeedCycles = S.liveCyclesTotal;
         toolbar.setLive(true, S.livePace, S.liveSpeedText);
     }
-    // Buzzer: the board speaker is PASSIVE — a tone exists only while the pin
-    // toggles (frequency from the toggle count over the frame); a steady DC
-    // level is silence on this board (no on-board oscillator).  The frequency
-    // is measured over a sliding window of frames: a single 200k-cycle frame
-    // quantizes a 1600 Hz tone to 1500/1625 Hz, the window is exact.
-    const bz = msg.buzzer || null;
-    if (bz && bz.toggles > 1 && canPlayBuzzer()) {
-        if (!S._bzFreqWin) S._bzFreqWin = createBuzzerFreqWindow();
-        const freq = accumulateBuzzerFreq(
-            S._bzFreqWin, bz.toggles, Math.max(1, msg.cycles), S.clockPeriodNs || 20);
-        const duty = Math.min(1, Math.max(0, (bz.activeCycles || 0) / Math.max(1, msg.cycles)));
-        S.buzzer = { tone: true, frequency: Math.round(freq), duty, activeLow: true };
-        driveBuzzer(true, Math.min(20000, Math.max(20, freq)), duty);
+    if (buzzerPlaying) {
+        S.buzzer = { tone: true, frequency: Math.round(bzRes.freq), duty: bzRes.duty, activeLow: true };
+        driveBuzzer(true, Math.min(20000, Math.max(20, bzRes.freq)), bzRes.duty);
     } else {
-        resetBuzzerFreqWindow(S._bzFreqWin);
+        if (!canPlayBuzzer()) resetBuzzerFreqWindow(S._bzFreqWin);
         if (S.buzzer?.tone || S.buzzer?.frequency) {
             S.buzzer = { tone: false, frequency: 0, duty: 0, activeLow: true };
             driveBuzzer(false, 0, 0);
@@ -2144,6 +2255,7 @@ function liveResetPulse() {
 }
 
 function resetSim() {
+    if (S.boardPinLocked) return;
     if (S.liveActive) {
         liveResetPulse();
         log("Live reset pulse sent", "cmd");
@@ -2158,6 +2270,7 @@ function resetSim() {
     safeCall(() => session?.reset?.());
 }
 function stepSim(n) {
+    if (S.boardPinLocked) return;
     if (S.liveActive) {
         if (n > 0) safeCall(() => session?.liveStep?.(n));
         return;
@@ -2310,18 +2423,32 @@ function loadWorkspaceSnapshot(snap, { selectFile = "" } = {}) {
         S.workspaceDir = targetDir;
         S.projectDir = targetDir;
         const edFiles = loaded.filter((f) => !/\.(qpf|qsf)$/i.test(f.name));
-        editor.setFiles(edFiles.length ? edFiles : loaded, false, { userAction: true });
-        if (selectFile) editor.openFile?.(selectFile);
+        const shown = edFiles.length ? edFiles : loaded;
+        editor.setFiles(shown, false, { userAction: true });
+        const targetFile = selectFile || shown.find((f) => /\.(vhd|vhdl|v|sv)$/i.test(f.name))?.name || "";
+        if (targetFile) editor.openFile?.(targetFile);
     } finally {
         suppressTerminalCwdSync = false;
     }
     setCenterTab("sources");
-    const qsfFile = loaded.find((f) => /\.qsf$/i.test(f.name));
-    if (qsfFile) sidebar?.importQsfText?.(qsfFile.content);
     startWorkspaceWatch(targetDir);
     syncTerminalToActiveFile();
     refreshNavigator();
     syncPlannerToActiveTop();
+    const qsfFiles = loaded.filter((f) => /\.qsf$/i.test(f.name));
+    if (qsfFiles.length) {
+        const activeTop = String(editor?.getTopContext?.()?.topEntity || "").toLowerCase();
+        const scoreQsf = (f) => {
+            const txt = String(f.content || "");
+            const locCount = (txt.match(/^\s*set_location_assignment\b/gim) || []).length;
+            const topM = /set_global_assignment\s+-name\s+TOP_LEVEL_ENTITY\s+"?([^\s"]+)"?/i.exec(txt);
+            const topMatch = activeTop && topM && topM[1].toLowerCase() === activeTop ? 1000 : 0;
+            return topMatch + locCount;
+        };
+        const bestQsf = qsfFiles.reduce((best, cur) => (scoreQsf(cur) > scoreQsf(best) ? cur : best), qsfFiles[0]);
+        sidebar?.importQsfText?.(bestQsf.content, bestQsf.name);
+    }
+    refreshBoardPinGate();
     log(`Opened workspace ${targetDir} (${loaded.length} file(s))`, "ok");
 }
 
@@ -2531,26 +2658,30 @@ function bindShortcuts() {
             e.preventDefault(); toggleBottom(); return;
         }
         const keyIndex = keyFromCode(e.code);
-        if (keyIndex >= 0 && !e.repeat) { setPhysicalKeyPressed(keyIndex, true); e.preventDefault(); return; }
+        if (keyIndex >= 0 && !e.repeat) {
+            if (!S.boardPinLocked) setPhysicalKeyPressed(keyIndex, true);
+            e.preventDefault();
+            return;
+        }
         switch (e.key) {
             case "Escape": stopSim(); break;
             case "r": case "R":
-                if (!e.repeat) {
+                if (!e.repeat && !S.boardPinLocked) {
                     if (S.liveActive) liveResetPulse();
                     else resetSim();
                 }
                 break;
-            case "ArrowRight": if (S.paused || S.liveActive) { e.preventDefault(); stepSim(1); } break;
-            case "ArrowLeft": if (S.paused) { e.preventDefault(); stepSim(-1); } break;
-            case "+": case "=": board?.zoomIn?.(); break;
-            case "-": case "_": board?.zoomOut?.(); break;
-            case "f": case "F": board?.fit?.(); break;
-            case "5": board?.setPreset?.("top"); break;
-            case "6": board?.setPreset?.("front"); break;
-            case "7": board?.setPreset?.("iso"); break;
-            case "8": board?.setPreset?.("segmacro"); break;
-            case "9": board?.setPreset?.("lcd"); break;
-            case "p": case "P": togglePower(); break;
+            case "ArrowRight": if (!S.boardPinLocked && (S.paused || S.liveActive)) { e.preventDefault(); stepSim(1); } break;
+            case "ArrowLeft": if (!S.boardPinLocked && S.paused) { e.preventDefault(); stepSim(-1); } break;
+            case "+": case "=": if (!S.boardPinLocked) board?.zoomIn?.(); break;
+            case "-": case "_": if (!S.boardPinLocked) board?.zoomOut?.(); break;
+            case "f": case "F": if (!S.boardPinLocked) board?.fit?.(); break;
+            case "5": if (!S.boardPinLocked) board?.setPreset?.("top"); break;
+            case "6": if (!S.boardPinLocked) board?.setPreset?.("front"); break;
+            case "7": if (!S.boardPinLocked) board?.setPreset?.("iso"); break;
+            case "8": if (!S.boardPinLocked) board?.setPreset?.("segmacro"); break;
+            case "9": if (!S.boardPinLocked) board?.setPreset?.("lcd"); break;
+            case "p": case "P": if (!S.boardPinLocked) togglePower(); break;
             default: break;
         }
     });
@@ -2594,6 +2725,7 @@ async function init() {
         || S.examples.find((e) => /counter/i.test(e.id) || /counter/i.test(e.name));
     if (def) await loadExample(def.id);
     updateWindowTitle();
+    refreshBoardPinGate();
 
     window.__cyclone = {
         board, state: S, api, compile: compileAndProgram, run: compileAndProgram,
@@ -2601,6 +2733,7 @@ async function init() {
         openWorkspaceFolder: (dir) => dir ? api.workspaceOpen(dir) : openWorkspaceFolderDialog(),
         openWorkspacePath,
         handleMenuAction,
+        refreshBoardPinGate,
         closeProject: () => handleMenuAction("close-project"),
         stopSim, editor, sidebar, bottom, audio, pause: togglePause, resetSim, stepSim,
         toggleDip, setPhysicalKeyPressed, selectBoard, importCustomBoard,

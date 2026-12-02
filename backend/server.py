@@ -64,7 +64,7 @@ from .quartus_tool import (
 )
 from .session import SimSession
 from .settings import get_settings_with_status, load_settings, save_settings, validate_quartus_path
-from .workspace import delete_workspace_file, scan_workspace, write_workspace_files
+from .workspace import delete_workspace_file, scan_workspace, workspace_fingerprint, write_workspace_files
 from .simulator import SimulationRequest, Simulator
 from .testbench_gen import detect_clock, detect_reset
 from .vhdl_parser import VHDLParser
@@ -694,11 +694,18 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     async def _workspace_watch_loop(target_dir: str) -> None:
         nonlocal watch_version
+        last_fp = ""
         try:
             while True:
                 await asyncio.sleep(0.4)
                 try:
+                    # Cheap stat-only probe first; read + hash every source
+                    # only when a name/size/mtime actually changed.
+                    fp = await asyncio.to_thread(workspace_fingerprint, target_dir)
+                    if fp == last_fp:
+                        continue
                     snap = await asyncio.to_thread(scan_workspace, target_dir)
+                    last_fp = fp
                 except Exception:
                     continue
                 ver = snap.get("version") or ""
