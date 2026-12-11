@@ -15,6 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { terminalWsUrl } from "../api.js";
 import { normalizeDir, sameDir, buildCdCommand } from "./terminalPath.js";
+import { buildLaunchCommand, deliveryMode } from "../agentLine.js";
 
 const ANSI_PATTERN = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 
@@ -453,6 +454,36 @@ export function createTerminalController(containerEl, opts = {}) {
         if (inputEl && inputEl.value) inputEl.value = "";
     }
 
+    /**
+     * Hand a one-line prompt to the CLI agent in the active terminal.
+     *
+     * If an agent's TUI is recognisably on screen the prompt is typed into it;
+     * otherwise the agent is started with the prompt as its first message
+     * (`claude '<prompt>'`) - see deliveryMode() for why launching is the
+     * safe default. The Enter is
+     * sent separately after a short pause: agent TUIs treat a fast burst of
+     * characters as a paste, where a trailing newline may be inserted instead
+     * of submitting.
+     */
+    async function sendAgentPrompt(prompt, { agentCommand = "claude", enterDelayMs = 150 } = {}) {
+        if (!sessions.size) await connect();
+        let s = sessions.get(activeId);
+        if (s && !s.connected) {
+            // A freshly spawned session connects asynchronously.
+            for (let i = 0; i < 20 && !s.connected; i += 1) await new Promise((r) => setTimeout(r, 100));
+        }
+        s = sessions.get(activeId);
+        if (!s || !s.connected) return { ok: false, reason: "The terminal is not connected." };
+        if (deliveryMode(s.mirror.slice(-6000)) === "launch") {
+            sendToSession(s, `${buildLaunchCommand(agentCommand, prompt, s.shellId)}\r\n`);
+            return { ok: true, mode: "launched" };
+        }
+        sendToSession(s, prompt);
+        await new Promise((r) => setTimeout(r, enterDelayMs));
+        sendToSession(s, "\r");
+        return { ok: true, mode: "typed" };
+    }
+
     function syncCwd(targetDir, { force = false } = {}) {
         const s = sessions.get(activeId);
         if (!s || !s.connected) return false;
@@ -496,6 +527,7 @@ export function createTerminalController(containerEl, opts = {}) {
         open,
         fit,
         sendInput,
+        sendAgentPrompt,
         runLine,
         clear,
         restart,

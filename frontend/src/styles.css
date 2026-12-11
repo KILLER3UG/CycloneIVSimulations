@@ -2706,3 +2706,62 @@ body {
 /* Smart pin assigner button (Pin Planner toolbar). */
 .pp-btn.pp-ai { background: #0071c5; color: #ffffff; border-color: #005a9e; font-weight: 600; }
 .pp-btn.pp-ai:hover { background: #005a9e; color: #ffffff; }
+
+/* ---- "---" line -> terminal agent (agentLineUi.js) ------------------------ */
+.ep-agent-zone { height: 100%; }
+.ep-agent-glyph {
+    cursor: pointer;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+}
+.ep-agent-glyph::before {
+    content: "\2726"; /* ✦ */
+    font-size: 12px;
+    line-height: 1;
+    color: #7c3aed;
+}
+.ep-agent-glyph:hover::before { color: #4c1d95; }
+.ep-agent-line { background: rgba(124, 58, 237, 0.07); }
+.ep-agent-edited { background: rgba(46, 155, 90, 0.12); }
+.ep-agent-edited-bar { border-left: 3px solid #2e9b5a; margin-left: 3px; }
+
+.ep-agent-card {
+    box-sizing: border-box;
+    margin: 2px 0 2px 48px;
+    height: calc(100% - 4px);
+    overflow: auto;
+    border: 1px solid #c4b5fd;
+    border-left: 3px solid #7c3aed;
+    border-radius: 4px;
+    background: #faf8ff;
+    color: #1f2937;
+    font: 12px/1.45 "Segoe UI", system-ui, sans-serif;
+    padding: 3px 8px;
+    pointer-events: auto;
+}
+.ep-agent-card.ep-agent-error { border-color: #fca5a5; border-left-color: #dc2626; background: #fff7f7; }
+.ep-agent-card.ep-agent-answered { border-left-color: #2e9b5a; }
+.ep-agent-head { display: flex; align-items: center; gap: 8px; min-height: 19px; }
+.ep-agent-badge { font-weight: 600; color: #5b21b6; white-space: nowrap; }
+.ep-agent-error .ep-agent-badge { color: #b91c1c; }
+.ep-agent-answered .ep-agent-badge { color: #1d7a44; }
+.ep-agent-pending .ep-agent-badge::after { content: " \2026"; animation: ep-agent-blink 1.2s steps(2) infinite; }
+@keyframes ep-agent-blink { 50% { opacity: 0.2; } }
+.ep-agent-task { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #4b5563; font-style: italic; }
+.ep-agent-actions { display: flex; gap: 4px; }
+.ep-agent-btn {
+    font: inherit; font-size: 11px; padding: 0 7px; height: 18px; cursor: pointer;
+    border: 1px solid #c4b5fd; border-radius: 3px; background: #fff; color: #4c1d95;
+}
+.ep-agent-btn:hover { background: #ede9fe; }
+.ep-agent-note { color: #4b5563; }
+.ep-agent-answer {
+    margin: 2px 0 0; padding: 0; white-space: pre-wrap; word-break: break-word;
+    font: 12px/1.45 Consolas, "Cascadia Code", ui-monospace, monospace; color: #111827;
+}
+html[data-theme="dark"] .ep-agent-card { background: #1e1b2e; color: #e5e7eb; border-color: #4c1d95; }
+html[data-theme="dark"] .ep-agent-task, html[data-theme="dark"] .ep-agent-note { color: #9ca3af; }
+html[data-theme="dark"] .ep-agent-answer { color: #e5e7eb; }
+html[data-theme="dark"] .ep-agent-btn { background: #2a2540; color: #ddd6fe; border-color: #4c1d95; }
+html[data-theme="dark"] .ep-agent-line { background: rgba(167, 139, 250, 0.10); }

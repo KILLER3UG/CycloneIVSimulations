@@ -176,3 +176,56 @@ def ensure_agent_guide(project_dir: str | Path, board: Optional[dict] = None) ->
     except OSError:
         logger.debug("agent guide not written for %s", project_dir, exc_info=True)
         return False
+
+
+# ---------------------------------------------------------------------------
+# "--" line tasks: the editor sends one comment line to the terminal agent and
+# asks it to write its answer to a small Markdown file that the editor polls.
+# Agents' TUIs repaint the screen with cursor movement, so scraping the
+# terminal for the answer is unreliable; a file works with every agent.
+# ---------------------------------------------------------------------------
+
+import re as _re
+
+LINE_TASK_DIR = ".cyclone-agent"
+_TASK_ID_RE = _re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_MAX_ANSWER_BYTES = 64 * 1024
+
+
+def _task_answer_path(project_dir: str | Path, task_id: str) -> Path:
+    from .workspace import _resolve_root
+
+    if not _TASK_ID_RE.match(str(task_id or "")):
+        raise ValueError("Invalid line-task id")
+    root = _resolve_root(project_dir)
+    return root / LINE_TASK_DIR / f"answer-{task_id}.md"
+
+
+def prepare_line_task(project_dir: str | Path, task_id: str) -> dict:
+    """Create the answer folder and clear a stale answer for ``task_id``.
+
+    Returns ``{"answerPath": <absolute path>}`` - the path the prompt tells
+    the agent to write.  The folder gets a ``.gitignore`` so answers never
+    end up in the student's repository.
+    """
+    path = _task_answer_path(project_dir, task_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ignore = path.parent / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    if path.exists():
+        path.unlink()
+    return {"answerPath": str(path)}
+
+
+def read_line_answer(project_dir: str | Path, task_id: str) -> dict:
+    """``{"ready": bool, "answer": str, "mtime": float}`` for one line task."""
+    path = _task_answer_path(project_dir, task_id)
+    if not path.is_file():
+        return {"ready": False, "answer": "", "mtime": 0.0}
+    with path.open("rb") as fh:
+        data = fh.read(_MAX_ANSWER_BYTES + 1)
+    text = data[:_MAX_ANSWER_BYTES].decode("utf-8", errors="replace").replace("\r\n", "\n")
+    if len(data) > _MAX_ANSWER_BYTES:
+        text += "\n\n[answer truncated at 64 KiB]"
+    return {"ready": True, "answer": text, "mtime": path.stat().st_mtime}

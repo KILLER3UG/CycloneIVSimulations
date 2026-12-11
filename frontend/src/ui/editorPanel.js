@@ -10,6 +10,8 @@ import { icon } from "./icons.js";
 import { registerLanguages, languageForFile } from "./grammars.js";
 import { dialog, toast } from "./toast.js";
 import { parseEntitiesWithPorts } from "../pinPlanner.js";
+import { extractLineTask } from "../agentLine.js";
+import { applyMinimalEdit, createAgentLineUi, toModelEol } from "./agentLineUi.js";
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 registerLanguages(monaco);
@@ -154,6 +156,8 @@ export function createEditorPanel(root, h) {
         find: { addExtraSpaceOnTop: true, autoFindInSelection: "never" },
         lineNumbers: "on",
         lineNumbersMinChars: 3,
+        // Margin for the ✦ "send this -- line to the terminal agent" glyph.
+        glyphMargin: true,
     });
     // Status-bar cursor mirror (Ln X, Col Y).
     if (typeof editor.onDidChangeCursorPosition === "function") {
@@ -193,6 +197,46 @@ export function createEditorPanel(root, h) {
         lastNotifiedActive = nextName;
         h.onActiveFileChanged?.(nextName);
     }
+
+    // -- "---" line -> terminal agent (see agentLine.js / agentLineUi.js) ------
+    // Only comments that START with "---" are requests; ordinary "--"
+    // comments never are. Nothing is sent while typing: a "---" line goes to
+    // the agent only on Ctrl+Alt+Enter, the ✦ glyph, or the context menu.
+    const agentUi = createAgentLineUi(editor, monaco, {
+        onSend: (line) => sendLineToAgent(line),
+        onShowTerminal: () => h.onShowTerminal?.(),
+        notify: (message, kind = "info") => toast(message, { kind }),
+    });
+
+    function sendLineToAgent(lineNumber) {
+        const model = editor.getModel();
+        const f = files[activeFile];
+        if (!model || !f) return false;
+        const line = lineNumber || editor.getPosition()?.lineNumber || 1;
+        const parsed = extractLineTask(model.getLineContent(line));
+        if (!parsed) {
+            toast('Only "---" lines go to the agent: write your question or task after "---" on this line, then press Ctrl+Alt+Enter. ("--" stays an ordinary comment.)', { kind: "warn" });
+            return false;
+        }
+        h.onAgentLine?.({ file: f.name, line, model, task: parsed.task, code: parsed.code });
+        return true;
+    }
+
+    editor.addAction({
+        id: "cyclone.agentLine.send",
+        label: 'Send "---" Line to Terminal Agent',
+        keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.Enter],
+        contextMenuGroupId: "navigation",
+        contextMenuOrder: 0.5,
+        run: () => { sendLineToAgent(); },
+    });
+    editor.addAction({
+        id: "cyclone.agentLine.configure",
+        label: "Set Terminal Agent Command...",
+        contextMenuGroupId: "navigation",
+        contextMenuOrder: 0.6,
+        run: () => { h.onConfigureAgent?.(); },
+    });
 
     function snapshotFiles() {
         return files.map((f) => ({
@@ -435,7 +479,9 @@ export function createEditorPanel(root, h) {
                 h.onModify?.(name, m.getValue());
             });
             models.set(name, m);
-        } else if (typeof content === "string" && m.getValue() !== content) {
+        } else if (typeof content === "string" && m.getValue() !== toModelEol(m, content)) {
+            // Line-ending-only differences are not content: setValue() would
+            // wipe the undo stack and every decoration (agent highlights).
             m.setValue(content);
         }
         return m;
@@ -1020,16 +1066,25 @@ export function createEditorPanel(root, h) {
             // Update modified open files in-place without clobbering cursor/undo stack
             for (const f of files) {
                 if (!byName.has(f.name)) continue;
-                const nextContent = byName.get(f.name);
                 const model = models.get(f.name);
+                // Compare in the model's line endings: a CRLF rewrite of an LF
+                // file (common for Windows tools/agents) is not a change.
+                const nextContent = model ? toModelEol(model, byName.get(f.name)) : byName.get(f.name);
                 const curContent = model ? model.getValue() : f.content;
                 if (curContent !== nextContent) {
-                    f.content = nextContent;
                     if (model) {
-                        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: nextContent }], () => null);
+                        // Touch only the changed characters, as one undo step:
+                        // Ctrl+Z reverts an agent's / external editor's change
+                        // exactly, and the caret outside the change stays put.
+                        const before = model.getValue();
+                        applyMinimalEdit(model, monaco, nextContent);
+                        agentUi.recordEdit(f.name, before, model.getValue());
                     }
                     changed.push(f.name);
                 }
+                // Keep the stored copy identical to the model so a later
+                // modelFor()/setModel() never falls back to setValue().
+                f.content = model ? model.getValue() : nextContent;
             }
             // Add newly created HDL/data files created on disk by external tools/agents
             for (const f of incoming) {
@@ -1087,6 +1142,13 @@ export function createEditorPanel(root, h) {
     return {
         root, editor,
         setFiles, applyExternalFiles, selectFile, openFile,
+        agentLine: {
+            send: sendLineToAgent,
+            addTask: (t) => agentUi.addTask(t),
+            setState: (id, state, extra) => agentUi.setState(id, state, extra),
+            dismiss: (id) => agentUi.dismiss(id),
+            hasTask: (id) => agentUi.hasTask(id),
+        },
         layout: layoutEditor,
         addNewSourceFile, deleteFileAt,
         getFiles: snapshotFiles,

@@ -281,6 +281,19 @@ export class ApiClient {
             body: JSON.stringify({ dir: String(dir || ""), name: String(name || "") }),
         });
     }
+
+    // -- "---" line -> terminal agent: answer file round trip ---------------
+    agentLineStart(dir, id) {
+        return this._fetch("/api/agent-line/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dir: String(dir || ""), id: String(id || "") }),
+        });
+    }
+
+    agentLineAnswer(dir, id) {
+        return this._fetch(`/api/agent-line/answer?dir=${encodeURIComponent(String(dir || ""))}&id=${encodeURIComponent(String(id || ""))}`);
+    }
 }
 
 // Standalone helpers use a shared client; callers may still instantiate their
