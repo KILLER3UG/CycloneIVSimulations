@@ -42,6 +42,7 @@ from .testbench_gen import (
 )
 from .verilog_support import translate_verilog_sources
 from .lint import lint_sources
+from .practicum_lint import lint_practicum
 from .vhdl_parser import Design, Entity, VHDLParser, tokenize
 from .vcd_parser import parse_vcd
 from .waveform import build_waveform, map_board, _classify_port
@@ -1017,6 +1018,21 @@ def _pin_warnings(entity, qsf_pinned: Optional[set] = None) -> List[dict]:
     return warnings
 
 
+def _practicum_warnings(sources, entity, qsf_pins, strict_pins, bit_pins) -> List[dict]:
+    """Board-reality design-rule checks (PRAC-SYNC / PRAC-CLK / PRAC-RST).
+
+    Heuristic and advisory: a scanner bug must never cost the student a
+    compile, so any exception degrades to "no practicum warnings".
+    """
+    if entity is None:
+        return []
+    try:
+        board_map = map_board(entity, qsf_pins, strict_pins=strict_pins, bit_pins=bit_pins)
+        return lint_practicum(sources, entity, board_map, BOARD)
+    except Exception:  # pragma: no cover - defensive
+        return []
+
+
 def _process_qsf(
     qsf_text: str,
     sources: List[tuple],
@@ -1267,9 +1283,15 @@ class Simulator:
             errors = _rewrite_diagnostic_files(errors, file_aliases, v_line_maps)
             logs = result.output
             qsf_pinned = set((qsf_info or {}).get("pins", {}))
+            # lint_sources (combinational loops, smart quotes, sensitivity
+            # lists) used to run only on the simulate path, whose warnings the
+            # WebSocket session never forwards: Compile is what fills the
+            # Problems pane, so the static checks belong here too.
             warnings = (_nonsynth_warnings(combined) + _pin_warnings(entity, qsf_pinned)
                         + _warnings(result.diagnostics) + _io_warnings(entity)
                         + _resource_warnings(combined)
+                        + lint_sources(sources)
+                        + _practicum_warnings(sources, entity, qsf_pins, strict_pins, bit_pins)
                         + v_warnings
                         + (qsf_warnings if qsf_text is not None else []))
 
@@ -1938,6 +1960,8 @@ class Simulator:
                                 + _nonsynth_warnings(combined) + _pin_warnings(entity, qsf_pinned)
                                 + _io_warnings(entity) + _resource_warnings(combined)
                                 + lint_sources(sources)
+                                + _practicum_warnings(sources, entity, (qsf_info or {}).get("pins"),
+                                                      request.strict_pins, (qsf_info or {}).get("bitPins"))
                                 + v_warnings
                                 + tb_notes
                                 + (qsf_warnings if qsf_text is not None else []))
