@@ -481,7 +481,7 @@ export function createEditorPanel(root, h) {
             models.set(name, m);
         } else if (typeof content === "string" && m.getValue() !== toModelEol(m, content)) {
             // Line-ending-only differences are not content: setValue() would
-            // wipe the undo stack and every decoration (agent highlights).
+            // wipe the undo stack and every decoration (agent task anchors).
             m.setValue(content);
         }
         return m;

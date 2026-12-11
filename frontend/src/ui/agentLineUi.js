@@ -5,10 +5,11 @@
 // * Each sent line gets a task card (a Monaco view zone) right under it:
 //   "sent to agent…" while waiting, then the agent's answer.
 // * Edits the agent makes on disk arrive through the workspace watcher; the
-//   changed lines are highlighted and the card offers "Revert agent edit",
+//   changed lines are NOT highlighted (by request); the card names the
+//   changed line range and offers "Revert agent edit",
 //   which is itself an undoable edit (Ctrl+Z / Ctrl+Y keep working).
 //
-// Task anchors and highlights are MODEL decorations (they survive tab
+// Task anchors are MODEL decorations (they survive tab
 // switches and move with the line as code is edited); the cards are editor
 // view zones, re-rendered for whichever model is visible.
 
@@ -131,7 +132,7 @@ export function createAgentLineUi(editor, monaco, h = {}) {
         tasks.set(id, {
             id, file, model, line, task, anchor,
             state: "pending", answer: "", note: "Sent to the terminal agent - waiting for its answer...",
-            highlights: [], edits: [], sentAt: Date.now(),
+            edits: [], sentAt: Date.now(),
         });
         render();
     }
@@ -164,28 +165,11 @@ export function createAgentLineUi(editor, monaco, h = {}) {
         const blk = changedBlock(beforeText, afterText);
         if (!blk) return false;
         t.edits.push({ before: beforeText, after: afterText });
-        if (blk.newEndLine >= blk.startLine) {
-            const ids = t.model.deltaDecorations([], [{
-                range: new monaco.Range(blk.startLine, 1, blk.newEndLine, 1),
-                options: {
-                    isWholeLine: true,
-                    className: "ep-agent-edited",
-                    linesDecorationsClassName: "ep-agent-edited-bar",
-                    overviewRuler: { color: "#2e9b5a", position: monaco.editor.OverviewRulerLane.Left },
-                },
-            }]);
-            t.highlights.push(...ids);
-        }
         const n = Math.max(0, blk.newEndLine - blk.startLine + 1);
         t.note = `Agent edited ${file}: lines ${blk.startLine}-${Math.max(blk.startLine, blk.newEndLine)}`
             + ` (${n} line${n === 1 ? "" : "s"} now). Ctrl+Z undoes it like any edit.`;
         render();
         return true;
-    }
-
-    function clearHighlights(t) {
-        if (!t.model.isDisposed() && t.highlights.length) t.model.deltaDecorations(t.highlights, []);
-        t.highlights = [];
     }
 
     /** Undo every agent edit of this task as ONE new undoable edit. */
@@ -199,7 +183,6 @@ export function createAgentLineUi(editor, monaco, h = {}) {
             return false;
         }
         applyMinimalEdit(t.model, monaco, first);
-        clearHighlights(t);
         t.edits = [];
         t.note = "Agent edit reverted (Ctrl+Z brings it back).";
         h.onReverted?.(t.file, t.model.getValue());
@@ -210,7 +193,6 @@ export function createAgentLineUi(editor, monaco, h = {}) {
     function dismiss(id) {
         const t = tasks.get(id);
         if (!t) return;
-        clearHighlights(t);
         if (!t.model.isDisposed()) t.model.deltaDecorations(t.anchor, []);
         t.state = "dismissed";
         tasks.delete(id);

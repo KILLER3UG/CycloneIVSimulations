@@ -2723,8 +2723,6 @@ body {
 }
 .ep-agent-glyph:hover::before { color: #4c1d95; }
 .ep-agent-line { background: rgba(124, 58, 237, 0.07); }
-.ep-agent-edited { background: rgba(46, 155, 90, 0.12); }
-.ep-agent-edited-bar { border-left: 3px solid #2e9b5a; margin-left: 3px; }
 
 .ep-agent-card {
     box-sizing: border-box;
