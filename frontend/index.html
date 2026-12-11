@@ -26,6 +26,7 @@
         <!-- Zone 3: center workspace — single-row Quartus document tabs (Sources / Compilation Report / Pin Planner) -->
         <section id="center" aria-label="Source editor and tools">
             <div class="center-tabs" id="center-tabs" role="tablist" aria-label="Editor tools">
+                <button type="button" class="ct-tab ct-home-tab" data-ctab="home" id="ct-tab-home" role="tab" aria-selected="false" hidden><span class="ct-ico ct-home-ico" aria-hidden="true"><svg class="icon" viewBox="0 0 16 16"><path d="M2 8.2 8 2.8l6 5.4" fill="none" stroke="#1f4e9c" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.8 7.4V14h3V10h2.4v4h3V7.4" fill="#f5b400" stroke="#1f4e9c" stroke-width="1.1"/></svg></span><span>Home</span><span class="ct-close" data-close-home title="Close Home">&times;</span></button>
                 <div class="ct-files" id="ct-files"></div>
                 <button type="button" class="ct-tab" data-ctab="report" id="ct-tab-report" role="tab" aria-selected="false" hidden><span class="ct-ico" id="ct-report-ico"></span><span id="ct-report-label">Compilation Report</span><span class="ct-close" data-close-report title="Close Compilation Report">&times;</span></button>
                 <button type="button" class="ct-tab" data-ctab="pinmap" id="ct-tab-pinmap" role="tab" aria-selected="false" hidden><span class="ct-ico" id="ct-pin-ico"></span><span>Pin Planner</span><span class="ct-close" data-close-pinmap title="Close Pin Planner">&times;</span></button>
@@ -35,6 +36,7 @@
                     <button type="button" class="ep-mod-btn ep-mod-v" data-cact="add-v" title="Add new Verilog file (.v)">+ .v</button>
                 </div>
             </div>
+            <div id="center-home" class="center-pane hidden"></div>
             <div id="center-editor" class="center-pane"><div id="editor-host"></div></div>
             <div id="center-report" class="center-pane hidden"><div id="report-host"></div></div>
             <div id="center-tools" class="center-pane hidden"></div>
@@ -113,7 +115,7 @@
                         <div class="bpl-actions">
                             <button type="button" class="bpl-btn bpl-primary" id="bpl-open-planner">Open Pin Planner</button>
                             <button type="button" class="bpl-btn" id="bpl-import-qsf">Import .qsf</button>
-                            <button type="button" class="bpl-btn" id="bpl-auto-defaults">Auto-Assign Defaults</button>
+                            <button type="button" class="bpl-btn" id="bpl-auto-defaults" title="Reads your HDL, works out what each port does and assigns board pins">AI Auto-Assign Pins</button>
                         </div>
                     </div>
                 </div>

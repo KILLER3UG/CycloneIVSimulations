@@ -634,6 +634,7 @@ export function createSidebar(root, h) {
                 <input type="search" class="pp-filter" id="pp-filter" placeholder="Filter pins&hellip;" aria-label="Filter pin assignments" autocomplete="off">
             </div>
             <div class="pp-actions">
+                <button type="button" class="btn pp-btn pp-ai" id="pp-ai-assign" title="Read the HDL, infer what every port does (clock, reset, 7-segment, digit select, buzzer, LEDs, keys...) and assign board pins">AI Auto-Assign</button>
                 <button type="button" class="btn pp-btn" id="pp-defaults" title="Fill assignments matching known board port names">Apply board defaults</button>
                 <button type="button" class="btn pp-btn" id="pp-clear" title="Clear pin assignments for this entity">Clear</button>
                 <button type="button" class="btn pp-btn" id="pp-import" title="Import .qsf pin assignments">Import .qsf</button>
@@ -647,6 +648,9 @@ export function createSidebar(root, h) {
             ppFilter.value = search.value;
             ppFilter.addEventListener("input", () => setFilter(ppFilter.value));
         }
+        bar.querySelector("#pp-ai-assign").addEventListener("click", () => {
+            h.onSmartAssign?.();
+        });
         bar.querySelector("#pp-defaults").addEventListener("click", () => {
             if (!nodes.length) return;
             assignments = suggestBoardDefaults(nodes, profile, assignments);
@@ -780,18 +784,44 @@ export function createSidebar(root, h) {
         refreshPinDatalists();
     }
 
-    function importQsfText(qsfText, sourceName = "project.qsf") {
+    function importQsfText(qsfText, sourceName = "project.qsf", { quiet = false } = {}) {
         const imported = parseQsfToPlanner(qsfText, nodes);
         const count = Object.keys(imported).length;
         if (!count) {
-            toast(`No pin location assignments found in ${sourceName}`, { kind: "warn" });
+            if (!quiet) toast(`No pin location assignments found in ${sourceName}`, { kind: "warn" });
             return 0;
         }
         assignments = { ...assignments, ...imported };
         persistAndNotify();
         renderPinPlanner();
         h.log?.(`Imported ${count} pin assignment(s) from ${sourceName} into Pin Planner`, "ok");
-        toast(`Imported ${count} pin assignment(s) from ${sourceName}`, { kind: "ok" });
+        if (!quiet) toast(`Imported ${count} pin assignment(s) from ${sourceName}`, { kind: "ok" });
+        return count;
+    }
+
+    /** Current top-level entity name and its node names (for the smart assigner). */
+    function getPlannerContext() {
+        return { entity: entity?.name || "", nodes: nodes.map((n) => n.nodeName), assignments: { ...assignments } };
+    }
+
+    /**
+     * Apply `{ node: "PIN_n" }` from the smart assigner. With `replace`, nodes
+     * not in the map are cleared; otherwise existing pins are kept.
+     */
+    function applySmartAssignments(map, { replace = true } = {}) {
+        if (!nodes.length) return 0;
+        const byLower = new Map(nodes.map((n) => [n.nodeName.toLowerCase(), n.nodeName]));
+        const next = replace ? {} : { ...assignments };
+        let count = 0;
+        for (const [node, pin] of Object.entries(map || {})) {
+            const key = byLower.get(String(node).toLowerCase());
+            if (!key || !pin) continue;
+            next[key] = { location: String(pin).toUpperCase(), ioStandard: assignments[key]?.ioStandard || "3.3-V LVTTL" };
+            count += 1;
+        }
+        assignments = next;
+        persistAndNotify();
+        renderPinPlanner();
         return count;
     }
 
@@ -972,6 +1002,7 @@ export function createSidebar(root, h) {
         setProfile, setEntity, setExamples, setLiveValues, setFilter,
         setPeripherals, setKeyStateReader: (fn) => { keyStateReader = fn || (() => []); paintLive(); },
         getPinPlan, importQsfText, applyBoardDefaults, triggerQsfImport, showTab,
+        getPlannerContext, applySmartAssignments,
         setCollapsed, expand, root,
     };
 }

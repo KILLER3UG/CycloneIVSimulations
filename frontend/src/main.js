@@ -30,6 +30,7 @@ import { createMenuBar } from "./ui/menuBar.js";
 import { createLeftDock, TASKS } from "./ui/leftDock.js";
 import { createStatusBar } from "./ui/statusBar.js";
 import { createCompilationReportView } from "./ui/compilationReport.js";
+import { createHomePage, homeHiddenAtStartup, closeHomeAfterLoad } from "./ui/homePage.js";
 import { openSettingsDialog, showMissingQuartusError } from "./ui/settingsDialog.js";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -77,6 +78,7 @@ let board = null;
 let interactions = null;
 let toolbar, sidebar, editor, bottom, stats, terminal = null;
 let menu, left, status, reportView = null;
+let homePage = null;
 let session = null;
 let quartusSession = null;
 let workspaceSession = null;
@@ -610,7 +612,18 @@ function refreshBoardPinGate() {
     return gate;
 }
 
+let lastReportedTop = "";
+function reportActiveTop(top) {
+    const key = `${S.workspaceDir}|${top || ""}`;
+    if (!S.workspaceDir || !top || key === lastReportedTop) return;
+    const ws = ensureWorkspaceSession();
+    if (!ws?.open) return; // re-sent on the next sync once connected
+    lastReportedTop = key;
+    safeCall(() => ws.workspaceTop(S.workspaceDir, top));
+}
+
 function syncPlannerToTopContext(ctx) {
+    reportActiveTop(ctx?.topEntity || ctx?.entityObj?.name);
     if (ctx?.entityObj) {
         if (sidebar) {
             sidebar.setEntity(ctx.entityObj);
@@ -674,16 +687,7 @@ function initComponents() {
         setCenterTab("pinmap");
         sidebar?.triggerQsfImport?.();
     });
-    $("bpl-auto-defaults")?.addEventListener("click", () => {
-        sidebar?.applyBoardDefaults?.();
-        const gate = refreshBoardPinGate();
-        if (gate.allowed) {
-            toast(`All ${gate.total} pins configured — 3D Devboard unlocked`, { kind: "ok" });
-        } else {
-            setCenterTab("pinmap");
-            toast(gate.summary, { kind: "warn" });
-        }
-    });
+    $("bpl-auto-defaults")?.addEventListener("click", () => { void smartAutoAssign({ fromGate: true }); });
 
     menu = createMenuBar($("menubar"), { onAction: handleMenuAction });
     left = createLeftDock($("navigator-host"), $("tasks-host"), {
@@ -704,6 +708,12 @@ function initComponents() {
         },
     });
     reportView = createCompilationReportView($("report-host"));
+    homePage = createHomePage($("center-home"), {
+        onOpenRecent: async (dir) => {
+            if (await openWorkspacePath(dir) && closeHomeAfterLoad()) closeHome();
+        },
+        onAction: (act) => handleMenuAction(act),
+    });
     status = createStatusBar($("statusbar"));
 
     // Vertical splitter between Project Navigator & Tasks
@@ -840,6 +850,7 @@ function initComponents() {
             refreshBoardPinGate();
         },
         onImportBoard: (manifest) => importCustomBoard(manifest),
+        onSmartAssign: () => { void smartAutoAssign(); },
         log: (t, l) => log(t, l),
     });
     sidebar.setKeyStateReader(() => S.keyState || []);
@@ -892,6 +903,11 @@ function initComponents() {
         if (closeFileBtn) {
             e.stopPropagation();
             editor?.deleteFileAt?.(Number(closeFileBtn.dataset.closeFile));
+            return;
+        }
+        if (e.target.closest("[data-close-home]")) {
+            e.stopPropagation();
+            closeHome();
             return;
         }
         if (e.target.closest("[data-close-report]")) {
@@ -985,9 +1001,23 @@ function renderCenterFileTabs() {
 }
 
 // Center dock tabs: Sources (Monaco) | Compilation Report | Pin Planner.
+function showHome() {
+    $("ct-tab-home")?.removeAttribute("hidden");
+    homePage?.render?.();
+    setCenterTab("home");
+}
+
+function closeHome() {
+    const wasActive = !$("center-home")?.classList.contains("hidden");
+    $("ct-tab-home")?.setAttribute("hidden", "");
+    $("center-home")?.classList.add("hidden");
+    if (wasActive) setCenterTab("sources");
+}
+
 function setCenterTab(key) {
-    if (!["sources", "report", "pinmap"].includes(key)) return;
+    if (!["home", "sources", "report", "pinmap"].includes(key)) return;
     if (key === "pinmap") $("ct-tab-pinmap")?.removeAttribute("hidden");
+    $("center-home")?.classList.toggle("hidden", key !== "home");
     $("center-editor")?.classList.toggle("hidden", key !== "sources");
     $("center-report")?.classList.toggle("hidden", key !== "report");
     $("center-tools")?.classList.toggle("hidden", key !== "pinmap");
@@ -1166,6 +1196,7 @@ function handleMenuAction(action) {
             setCenterTab("report");
             break;
         case "win-sources": setCenterTab("sources"); break;
+        case "home": showHome(); break;
         case "win-3d":
             if ($("right")?.classList.contains("collapsed")) toggleRight();
             setRightTab("board3d");
@@ -1283,7 +1314,25 @@ async function runQuartusCompilation(stage = null) {
     quartusCompiling = true;
     toolbar.setRunning(true, false);
     if (!stage) left?.resetTasks?.();
-    left?.setMasterState?.("run", "");
+    // Quartus marks every stage of the requested flow as queued ("0%",
+    // amber) up front and fills them in as they run.
+    TASKS.forEach((t, i) => {
+        if (!stage || t.id === stage) left?.setTask?.(i, "queued", "");
+    });
+    left?.setMasterState?.("run", "", 0);
+    reportView?.setInProgress?.({
+        projectName: plan.topEntity || "design",
+        topEntity: plan.topEntity || "",
+        version: S.quartusInfo?.version || "",
+        startedAt: new Date(),
+    });
+    {
+        const tabBtn = $("ct-tab-report");
+        const tabLbl = $("ct-report-label");
+        if (tabLbl) tabLbl.textContent = `Compilation Report - ${plan.topEntity || "design"}`;
+        tabBtn?.removeAttribute("hidden");
+        setCenterTab("report");
+    }
     bottom?.clearProcessing?.();
     $("bottom")?.classList.remove("collapsed");
     bottom?.showTab?.("processing");
@@ -1304,8 +1353,14 @@ async function runQuartusCompilation(stage = null) {
                 updateWindowTitle(S.projectDir, S.projectName);
             } else if (msg.type === "quartus_stage") {
                 const dur = Number.isFinite(msg.duration) ? `${msg.duration.toFixed(1)} s` : "";
-                if (Number.isInteger(msg.index)) left?.setTask?.(msg.index, msg.state, dur);
-                if (Number.isFinite(msg.pct)) status?.setProgress?.(msg.pct, msg.label || "Compiling...");
+                if (Number.isInteger(msg.index)) {
+                    const stagePct = Number.isFinite(msg.stagePct) ? msg.stagePct : undefined;
+                    left?.setTask?.(msg.index, msg.state, dur, stagePct);
+                }
+                if (Number.isFinite(msg.pct)) {
+                    status?.setProgress?.(msg.pct, msg.label || "Compiling...");
+                    if (msg.state !== "error") left?.setMasterState?.("run", "", msg.pct);
+                }
             } else if (msg.type === "quartus_message") {
                 bottom?.addQuartusMessage?.(msg);
             } else if (msg.type === "quartus_done") {
@@ -1314,6 +1369,7 @@ async function runQuartusCompilation(stage = null) {
                 toolbar.setRunning(false, false);
                 if (msg.missingQuartus) {
                     left?.setMasterState?.("error", "");
+                    reportView?.setFlowStatus?.("Flow Failed");
                     showMissingQuartusError(msg.error, openSettings);
                     return;
                 }
@@ -1338,6 +1394,7 @@ async function runQuartusCompilation(stage = null) {
                     void compileAndProgram({ updateTasks: false });
                 } else {
                     status?.setProgress?.(null, msg.cancelled ? "Compilation stopped" : "Compilation failed");
+                    reportView?.setFlowStatus?.(msg.cancelled ? "Flow Stopped" : "Flow Failed");
                     if (msg.errors?.length) editor.setProblems(msg.errors);
                 }
             }
@@ -2219,14 +2276,22 @@ function handleLiveFrame(msg) {
             values: { ...msg.values },
         }, 512));
     }
-    safeCall(() => toolbar?.pulseClockDot?.());
+    // Cheap UI bits are paced to wall time, not frame rate: the clock dot
+    // blinks at ~6 Hz and the signal sidebar + stats refresh at ~10 Hz
+    // (the 250 ms loop covers anything missed).
+    const uiNow = performance.now();
+    if (uiNow - (S._clockDotAt || 0) >= 160) {
+        S._clockDotAt = uiNow;
+        safeCall(() => toolbar?.pulseClockDot?.());
+    }
     // Buzzer: passive speaker — accumulate toggles/cycles across frames so
     // short low-latency frames (2k–16k cycles) and low tones (e.g. 500 Hz)
     // never stutter or drop out, while cutting cleanly when simulated silence
     // exceeds the tone's half-period gap.
     if (!S._bzFreqWin) S._bzFreqWin = createBuzzerFreqWindow();
     const bzRes = msg.buzzer
-        ? stepLiveBuzzer(S._bzFreqWin, msg.buzzer, Math.max(1, msg.cycles), S.clockPeriodNs || 20)
+        ? stepLiveBuzzer(S._bzFreqWin, msg.buzzer, Math.max(1, msg.cycles), S.clockPeriodNs || 20,
+            Number(msg.timeNs))
         : { active: false, freq: 0, duty: 0 };
     const buzzerPlaying = !!(bzRes.active && canPlayBuzzer());
     safeCall(() => board?.applyLiveFrame?.(msg, { buzzerActive: buzzerPlaying }));
@@ -2261,8 +2326,11 @@ function handleLiveFrame(msg) {
             driveBuzzer(false, 0, 0);
         }
     }
-    sidebar.setLiveValues(S.liveValues);
-    stats.update(S);
+    if (uiNow - (S._liveUiAt || 0) >= 100) {
+        S._liveUiAt = uiNow;
+        sidebar.setLiveValues(S.liveValues);
+        stats.update(S);
+    }
 }
 
 /** Live reset: assert for resetCycles, then release — state, not restart. */
@@ -2382,9 +2450,93 @@ function scheduleWorkspaceSync(delayMs = 500) {
     workspaceWriteTimer = setTimeout(() => { void syncWorkspaceToDisk(); }, delayMs);
 }
 
+// Smart pin assignment: the backend reads the HDL, infers each port's role
+// from the code (not just its name) and picks pins from the board table.
+// With an open project folder the result is also merged into its .qsf so
+// terminal agents and Quartus see the same assignments.
+async function smartAutoAssign({ fromGate = false } = {}) {
+    const ctx = sidebar?.getPlannerContext?.() || {};
+    const files = (editor?.getFiles?.() || [])
+        .filter((f) => /\.(vhd|vhdl|v|sv)$/i.test(f.name))
+        .map((f) => ({ name: f.name, content: f.content }));
+    if (!files.length) {
+        toast("No VHDL/Verilog sources to analyze", { kind: "warn" });
+        return;
+    }
+    const top = editor?.getTopContext?.()?.topEntity || ctx.entity || undefined;
+    let res;
+    try {
+        res = await api.pinsAutoAssign({ files, top, dir: S.workspaceDir || undefined, write: !!S.workspaceDir });
+    } catch (err) {
+        res = { httpOk: false, data: { error: err?.message } };
+    }
+    if (!res?.httpOk || !res?.data?.ok) {
+        // Backend unreachable: fall back to name-based board defaults.
+        sidebar?.applyBoardDefaults?.();
+        log(`Smart pin assigner unavailable (${res?.data?.error || "backend offline"}); applied name-based board defaults`, "warn");
+    } else {
+        const r = res.data;
+        if (r.qsf) markQsfSeen(r.qsf);
+        const n = sidebar?.applySmartAssignments?.(r.assignments, { replace: true }) || 0;
+        log(`AI Auto-Assign: ${n} pin(s) for '${r.top}'${r.qsf ? ` (saved to ${r.qsf})` : ""}`, "ok");
+        for (const p of r.ports || []) {
+            const pins = (p.pins || []).map((x) => `${x.node}→${x.pin}`).join(", ") || "not placed";
+            const lvl = p.confidence === "low" ? "warn" : "info";
+            log(`  [${p.confidence}] ${p.port} = ${p.role}: ${pins} — ${p.reason}`, lvl);
+        }
+        for (const w of r.warnings || []) log(`  warning: ${w}`, "warn");
+        if (r.needsReview?.length) {
+            toast(`Assigned ${n} pins — please check: ${r.needsReview.join(", ")}`, { kind: "warn" });
+        }
+    }
+    const gate = refreshBoardPinGate();
+    if (gate.allowed) {
+        toast(`All ${gate.total} pins configured — 3D Devboard unlocked`, { kind: "ok" });
+    } else {
+        if (fromGate) setCenterTab("pinmap");
+        toast(gate.summary, { kind: "warn" });
+    }
+}
+
+// .qsf contents last seen per file name, so external edits (terminal agents,
+// Quartus) are imported into the Pin Planner exactly once.
+const qsfSeen = new Map();
+function markQsfSeen(path) {
+    const name = String(path || "").split(/[\\/]/).pop();
+    if (name) qsfSeen.set(name.toLowerCase(), null); // force re-check on next update
+}
+
+// A .qsf belongs to the active design when its TOP_LEVEL_ENTITY is the top
+// the user has open (or, without one, when it is named <top>.qsf). Folders
+// holding several designs must not leak other designs' pins in.
+function qsfMatchesTop(name, content, top) {
+    if (!top) return false;
+    const m = /set_global_assignment\s+-name\s+TOP_LEVEL_ENTITY\s+"?([^\s"]+)/i.exec(content);
+    if (m) return m[1].toLowerCase() === top.toLowerCase();
+    return name.replace(/\.qsf$/i, "").split(/[\\/]/).pop().toLowerCase() === top.toLowerCase();
+}
+
+function importChangedQsf(files) {
+    const top = editor?.getTopContext?.()?.topEntity || "";
+    for (const f of files || []) {
+        if (!/\.qsf$/i.test(f.name || "")) continue;
+        const key = f.name.toLowerCase();
+        const content = String(f.content || "");
+        if (qsfSeen.get(key) === content) continue;
+        qsfSeen.set(key, content);
+        if (!qsfMatchesTop(f.name, content, top)) continue;
+        const n = sidebar?.importQsfText?.(content, f.name, { quiet: true }) || 0;
+        if (n) {
+            log(`Pin Planner updated from ${f.name} (edited outside the app, e.g. by a terminal agent)`, "ok");
+            refreshBoardPinGate();
+        }
+    }
+}
+
 function applyWorkspaceUpdate(msg) {
     if (!msg?.version || msg.version === S.workspaceVersion) return;
     S.workspaceVersion = msg.version;
+    importChangedQsf(msg.files);
     const diff = editor?.applyExternalFiles?.(msg.files || []);
     if (diff && (diff.changed.length || diff.added.length || diff.removed.length)) {
         refreshNavigator();
@@ -2400,6 +2552,8 @@ function ensureWorkspaceSession() {
     workspaceSession = makeSession({
         onOpen: () => {
             if (S.workspaceDir) workspaceSession?.workspaceWatch?.(S.workspaceDir, S.workspaceVersion);
+            lastReportedTop = "";
+            reportActiveTop(editor?.getTopContext?.()?.topEntity);
         },
         onMessage: (msg) => {
             if (msg?.type === "workspace_changed") applyWorkspaceUpdate(msg);
@@ -2449,12 +2603,16 @@ function loadWorkspaceSnapshot(snap, { selectFile = "" } = {}) {
     } finally {
         suppressTerminalCwdSync = false;
     }
+    if (targetDir) homePage?.remember?.(targetDir, S.projectName);
+    if (closeHomeAfterLoad()) closeHome();
     setCenterTab("sources");
     startWorkspaceWatch(targetDir);
     syncTerminalToActiveFile();
     refreshNavigator();
     syncPlannerToActiveTop();
     const qsfFiles = loaded.filter((f) => /\.qsf$/i.test(f.name));
+    qsfSeen.clear();
+    for (const f of qsfFiles) qsfSeen.set(f.name.toLowerCase(), String(f.content || ""));
     if (qsfFiles.length) {
         const activeTop = String(editor?.getTopContext?.()?.topEntity || "").toLowerCase();
         const scoreQsf = (f) => {
@@ -2531,6 +2689,8 @@ async function newProjectWithExplorer() {
             editor.addNewSourceFile?.("vhd");
             await syncWorkspaceToDisk();
             startWorkspaceWatch(picked);
+            homePage?.remember?.(picked, folderName);
+            if (closeHomeAfterLoad()) closeHome();
             if (terminal?.isConnected?.()) terminal.runLine(`cd "${picked.replace(/"/g, "")}"`);
             refreshNavigator();
             log(`Initialized workspace at ${picked}`, "ok");
@@ -2633,6 +2793,23 @@ function startLoops() {
     }, 250);
 }
 
+// When the window is hidden/minimised nothing is visible or audible-worthy:
+// pause backend live stepping (GHDL is the biggest CPU consumer) and mute the
+// buzzer; resume exactly where it was when the window comes back.
+function bindVisibilitySaver() {
+    document.addEventListener("visibilitychange", () => {
+        const hidden = document.hidden;
+        if (S.liveActive) safeCall(() => session?.liveSuspend?.(hidden));
+        if (hidden) {
+            if (S._bzFreqWin) resetBuzzerFreqWindow(S._bzFreqWin);
+            if (S.buzzer?.tone || S.buzzer?.frequency) {
+                S.buzzer = { tone: false, frequency: 0, duty: 0, activeLow: true };
+            }
+            safeCall(() => driveBuzzer(false, 0, 0));
+        }
+    });
+}
+
 function bindShortcuts() {
     // Keyboard-driven hardware inputs: hold 1–4 for KEY1..4, R for RESET
     // (live co-simulation and batch stimulus both route through the same
@@ -2720,6 +2897,7 @@ async function init() {
     resizeBoardSoon();
     bindShortcuts();
     startLoops();
+    bindVisibilitySaver();
 
     $("backend-retry")?.addEventListener("click", async () => {
         $("backend-banner")?.classList.add("hidden");
@@ -2745,6 +2923,8 @@ async function init() {
     if (def) await loadExample(def.id);
     updateWindowTitle();
     refreshBoardPinGate();
+    // Quartus opens on its Home page (unless "Don't show this screen again").
+    if (!homeHiddenAtStartup()) showHome();
 
     window.__cyclone = {
         board, state: S, api, compile: compileAndProgram, run: compileAndProgram,

@@ -232,6 +232,7 @@ pub fn pty_list_shells() -> Vec<ShellOption> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn pty_create(
     app: AppHandle,
     state: State<'_, PtyManager>,
@@ -265,11 +266,10 @@ pub fn pty_create(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .map(|p| {
+        .inspect(|p| {
             if !p.is_dir() {
-                let _ = std::fs::create_dir_all(&p);
+                let _ = std::fs::create_dir_all(p);
             }
-            p
         })
         .filter(|p| p.is_dir());
 

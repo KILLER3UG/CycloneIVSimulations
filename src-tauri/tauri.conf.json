@@ -37,7 +37,10 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "sidecar/cyclone-backend": "sidecar/cyclone-backend",
+      "../board": "board",
+      "../boards": "boards",
+      "../examples": "examples",
+      "../frontend/dist": "frontend/dist",
       "../THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md"
     },
     "windows": {

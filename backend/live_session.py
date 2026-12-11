@@ -88,6 +88,8 @@ class LiveSession:
         self.last_frame: Optional[dict] = None
         self.start_error: Optional[str] = None
         self.reader_error: Optional[str] = None
+        self.steps_sent = 0      # T commands written
+        self.frames_parsed = 0   # telemetry frames read back
         # rolling UART transition buffer (port -> [(t_ns, level)])
         self.uart_buffer: Dict[str, List[tuple]] = {}
         atexit.register(self.close)
@@ -175,9 +177,17 @@ class LiveSession:
                     duties = frame.setdefault("duty", {})
                     duties[port] = [int(x) for x in duty.split(",") if x != ""]
                 elif line.startswith("B "):
-                    toggles, _, active = line[2:].partition(" ")
-                    frame["buzzer"] = {"toggles": int(toggles or 0),
-                                       "activeCycles": int(active or 0)}
+                    parts = line[2:].split()
+                    bz = {"toggles": int(parts[0]) if parts else 0,
+                          "activeCycles": int(parts[1]) if len(parts) > 1 else 0}
+                    if len(parts) >= 5:
+                        # real 0<->1 edges + first/last edge time (ns before
+                        # the frame end; -1 when the frame had no real edge)
+                        bz["edges"] = int(parts[4])
+                        if bz["edges"] > 0:
+                            bz["firstAgoNs"] = int(parts[2])
+                            bz["lastAgoNs"] = int(parts[3])
+                    frame["buzzer"] = bz
                 elif line.startswith("C "):
                     frame["coin"] = [int(x) for x in line[2:].split(",") if x != ""]
                 elif line.startswith("E "):
@@ -208,6 +218,7 @@ class LiveSession:
                     self.sim_time_ns = float(frame.get("timeNs", 0) or 0)
                     self.last_frame = frame
                     parsed += 1
+                    self.frames_parsed += 1
                     if os.environ.get("CYCLESIM_LIVE_DEBUG") and parsed % 100 == 0:
                         print(f"[live-frames] {parsed}", flush=True)
                     if self.on_frame:
@@ -254,7 +265,14 @@ class LiveSession:
 
     def step(self, cycles: int) -> bool:
         cycles = max(1, min(int(cycles), 9_999_999))
-        return self.send(f"T{cycles:07d}")
+        ok = self.send(f"T{cycles:07d}")
+        if ok:
+            self.steps_sent += 1
+        return ok
+
+    def pending_frames(self) -> int:
+        """T commands sent whose telemetry frame has not been read yet."""
+        return max(0, self.steps_sent - self.frames_parsed)
 
     # -- live peripheral commands ------------------------------------------
     def uart_tx(self, byte: int, baud: int = 115200) -> bool:
@@ -339,6 +357,7 @@ class LiveController:
     """
 
     PACES = {"single": 0, "1hz": 1, "100hz": 100, "10khz": 10_000, "max": -1}
+    LIVE_FRAME_TARGET_S = 0.033
 
     def __init__(
         self,
@@ -519,6 +538,10 @@ class LiveController:
         # never stall behind a huge 200k-cycle GHDL step.
         self.adaptive_cycles = 16_000
         self._step_started_at: Optional[float] = None
+        self._step_cycles = 0
+        # Window hidden/minimized: the pace loop stops stepping (0 % CPU in
+        # GHDL) until the UI is visible again.  Sim time simply pauses.
+        self.suspended = False
         self._urgent_input = False
         # LCD/UART decode state
         self.lcd = self._empty_lcd()
@@ -570,6 +593,16 @@ class LiveController:
                     continue
                 bits.append(0)  # unbound input idles low (batch-TB default)
             levels[port] = bits
+        # A detected reset with NO board pin (e.g. ``rst_n`` left out of the
+        # pin plan) used to idle at the wrapper default '0' — an active-low
+        # reset was then held asserted forever and the design froze (a mux
+        # display stuck on one tube, counters never moving).  Drive it like
+        # the board's reset net: released unless a reset pulse is active.
+        rport = self.reset_port
+        if rport and rport not in levels and rport in self.input_index:
+            width = max(1, int(self.port_widths.get(rport, 1) or 1))
+            level = reset_active if self.state["reset"] else reset_idle
+            levels[rport] = [level] * width
         return levels
 
     def push_inputs(self) -> int:
@@ -599,16 +632,19 @@ class LiveController:
     def _on_frame(self, frame: dict) -> None:
         self.last_frame = frame
         self.frame_seq += 1
-        # Adapt max-pace chunk size toward ~12 ms wall time per frame for
-        # snappy 60 Hz UI responsiveness and minimal key-to-LED latency.
-        if self._step_started_at is not None and self.pace == "max":
+        # Adapt max-pace chunk size toward ~LIVE_FRAME_TARGET_S of GHDL wall
+        # time per frame (~30 frames/s: smooth for the eye, a fraction of the
+        # per-frame overhead of 80-150 tiny frames).  Key presses still land
+        # within one short 2k-cycle "urgent" frame.  Only the paced step's own
+        # frame is measured (input/reset frames would skew the estimate).
+        n_cyc = int(frame.get("cycles") or 0)
+        if (self._step_started_at is not None and self.pace == "max"
+                and n_cyc == self._step_cycles):
             elapsed = time.perf_counter() - self._step_started_at
             self._step_started_at = None
-            n_cyc = int(frame.get("cycles") or 0)
-            if elapsed > 0.0005 and n_cyc >= 4000:
-                target_s = 0.012
-                ratio = max(0.5, min(1.8, target_s / elapsed))
-                self.adaptive_cycles = max(2_000, min(120_000, int(self.adaptive_cycles * ratio)))
+            if elapsed > 0.002:
+                ratio = max(0.5, min(1.8, self.LIVE_FRAME_TARGET_S / elapsed))
+                self.adaptive_cycles = max(2_000, min(600_000, int(self.adaptive_cycles * ratio)))
         # Compute 7-segment full-scan refresh rate (Hz) from digit-select edges.
         if "digEdges" in frame:
             edges = int(frame.get("digEdges") or 0)
@@ -664,8 +700,12 @@ class LiveController:
                 self.vga_wraps = getattr(self, "vga_wraps", 0) + 1
             fb[line] = packed
             self.vga_max_line = max(self.vga_max_line, line)
+        # Only THIS frame's lines go over the wire: the UI merges them into
+        # its own framebuffer (reduceLiveVga).  Re-sending the whole
+        # accumulated framebuffer (up to 525 lines) every frame was pure
+        # JSON/WebSocket/parse overhead.
         frame["vga"] = {
-            "lines": {str(k): v for k, v in sorted(fb.items())},
+            "lines": {str(line): packed for line, packed in lines},
             "wraps": getattr(self, "vga_wraps", 0),
         }
 
@@ -725,6 +765,7 @@ class LiveController:
                 return min(2_000, self.adaptive_cycles)
         if self.pace == "max":
             self._step_started_at = time.perf_counter()
+            self._step_cycles = self.adaptive_cycles
             return self.adaptive_cycles
         hz = self.PACES.get(self.pace, 0)
         if hz <= 0:

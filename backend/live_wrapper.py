@@ -46,7 +46,9 @@ from .vhdl_parser import Entity, Port
 _MAX_TRACK_BITS = 256
 _MAX_LCD_EVENTS_PER_FRAME = 64
 _MAX_STEP_DIGITS = 7
-_VEC_TYPES = {"std_logic_vector", "unsigned", "signed", "bit_vector"}
+_VEC_TYPES = {"std_logic_vector", "std_ulogic_vector", "unsigned", "signed", "bit_vector"}
+_SCALAR_LOGIC = {"std_logic", "std_ulogic", "bit"}
+_BIT_TYPES = {"bit", "bit_vector"}
 
 
 def _resolve_port_spec(port: Port, generics: Dict[str, str]) -> dict:
@@ -55,7 +57,9 @@ def _resolve_port_spec(port: Port, generics: Dict[str, str]) -> dict:
     ttext = port.type_text or port.type_name or "std_logic"
     left, right, downto, width = port.left, port.right, port.downto, port.width
     is_vec = tname in _VEC_TYPES
-    if is_vec and (left is None or right is None) and generics:
+    # Re-resolve whenever generics exist: the parser may already have filled
+    # left/right from generic defaults while type_text still names them.
+    if is_vec and generics:
         m = re.search(r"\((.*)\)\s*$", ttext)
         if m:
             parts = re.split(r"\s+(downto|to)\s+", m.group(1), maxsplit=1, flags=re.IGNORECASE)
@@ -102,19 +106,33 @@ class LiveWrapperBuildError(RuntimeError):
 
 
 def _is_std(port: Port) -> bool:
-    return (port.type_name or "").lower() in ("std_logic", "std_logic_vector")
+    """Inputs the wrapper can drive bit by bit (any single-bit logic type)."""
+    return (port.type_name or "").lower() in (_SCALAR_LOGIC | _VEC_TYPES)
 
 
 def _is_trackable(port: Port) -> bool:
-    """Outputs we can bit-sample: std_logic-based vectors and scalars."""
-    return (port.type_name or "").lower() in ("std_logic", "std_logic_vector",
-                                              "unsigned", "signed")
+    """Outputs we can bit-sample: std_logic/std_ulogic/bit vectors and scalars."""
+    return (port.type_name or "").lower() in (_SCALAR_LOGIC | _VEC_TYPES)
+
+
+def _is_bit(port: Port) -> bool:
+    return (port.type_name or "").lower() in _BIT_TYPES
 
 
 def _sl(expr: str, port: Port) -> str:
-    """Wrap an unsigned/signed expression into std_logic_vector."""
-    if (port.type_name or "").lower() in ("unsigned", "signed"):
+    """Convert a whole-port expression into std_logic_vector."""
+    tname = (port.type_name or "").lower()
+    if tname in ("unsigned", "signed", "std_ulogic_vector"):
         return f"std_logic_vector({expr})"
+    if tname == "bit_vector":
+        return f"to_stdlogicvector({expr})"
+    return expr
+
+
+def _sb(expr: str, port: Port) -> str:
+    """Convert a single-bit expression (scalar or element) into std_ulogic."""
+    if _is_bit(port):
+        return f"to_stdulogic({expr})"
     return expr
 
 
@@ -144,7 +162,8 @@ def build_live_wrapper(
     clock = None
     if clock_port:
         clock = next((p for p in entity.ports if p.name.lower() == clock_port.lower()), None)
-        if clock is None or clock.direction != "in" or not _is_std(clock):
+        if (clock is None or clock.direction != "in"
+                or (clock.type_name or "").lower() not in _SCALAR_LOGIC):
             raise LiveWrapperBuildError(f"clock input '{clock_port}' not found")
 
     generic_vals: Dict[str, str] = {}
@@ -213,8 +232,8 @@ def build_live_wrapper(
         if p_obj is None:
             return None
         if elem is None or (p_obj.width or 1) == 1:
-            return f"p_{_sn(p_obj.name)}"
-        return f"p_{_sn(p_obj.name)}({int(elem)})"
+            return _sb(f"p_{_sn(p_obj.name)}", p_obj)
+        return _sb(f"p_{_sn(p_obj.name)}({int(elem)})", p_obj)
 
     raw_dig_slots = sdm.get("dig_slots") or {}
     raw_seg_slots = sdm.get("seg_slots") or {}
@@ -237,16 +256,16 @@ def build_live_wrapper(
             coin_seg_w = max(1, min(n_seg, _seg_p.width or 1))
             for dd in range(coin_dig_w):
                 if (_dig_p.width or 1) == 1:
-                    coin_dig_exprs[dd] = f"p_{_sn(_dig_p.name)}"
+                    coin_dig_exprs[dd] = _sb(f"p_{_sn(_dig_p.name)}", _dig_p)
                 else:
                     elem = (_dig_p.right + dd) if _dig_p.downto else (_dig_p.right - dd)
-                    coin_dig_exprs[dd] = f"p_{_sn(_dig_p.name)}({elem})"
+                    coin_dig_exprs[dd] = _sb(f"p_{_sn(_dig_p.name)}({elem})", _dig_p)
             for ss in range(coin_seg_w):
                 if (_seg_p.width or 1) == 1:
-                    coin_seg_exprs[ss] = f"p_{_sn(_seg_p.name)}"
+                    coin_seg_exprs[ss] = _sb(f"p_{_sn(_seg_p.name)}", _seg_p)
                 else:
                     elem = (_seg_p.right + ss) if _seg_p.downto else (_seg_p.right - ss)
-                    coin_seg_exprs[ss] = f"p_{_sn(_seg_p.name)}({elem})"
+                    coin_seg_exprs[ss] = _sb(f"p_{_sn(_seg_p.name)}({elem})", _seg_p)
 
     has_coin = bool(coin_dig_exprs and coin_seg_exprs)
     n_coin = n_dig * n_seg
@@ -339,6 +358,7 @@ def build_live_wrapper(
     add("")
     add(f"architecture sim of live_{_sn(entity.name)} is")
     add("    constant CLK_HALF : time := %.4f ns;" % (float(clock_period_ns) / 2.0))
+    add("    constant CLK_PER  : time := 2 * CLK_HALF;")
     # Time-split constants for overflow-free timestamps (see F-line note):
     # integer(now / 1 ns) overflows the 32-bit VHDL integer at 2^31 ns
     # (~2.147 s of simulated time) and aborts every long live session.
@@ -346,10 +366,12 @@ def build_live_wrapper(
     add("    constant ONE_NS : time := 1 ns;")
     add("    signal clk   : std_logic := '0';")
     add("    signal done  : boolean := false;")
+    if clock is not None and _is_bit(clock):
+        add("    signal clk_bit : bit := '0';")
     for p in entity.ports:
         lname = p.name.lower()
         sp = pspec[p.name]
-        if p.direction == "inout":
+        if p.direction == "inout" and not _is_bit(p):
             default = "(others => 'Z')" if (sp["is_vec"] or sp["width"] > 1) else "'Z'"
         elif p.is_input and (lname in ("ps_clock", "ps_data", "ir") or lname.endswith(("rxd", "_rxd"))
                              or lname in ("ps_clk", "ir_in")):
@@ -430,6 +452,22 @@ def build_live_wrapper(
     hadd("        return 0;")
     hadd("    end function;")
     hadd("")
+    hadd("    -- high-time / frame-time in permille (event-driven integration)")
+    hadd("    function permille(t : time; total : time) return integer is")
+    hadd("        variable r : integer;")
+    hadd("    begin")
+    hadd("        if total < 1000 fs then")
+    hadd("            return 0;")
+    hadd("        end if;")
+    hadd("        r := t / (total / 1000);")
+    hadd("        if r > 1000 then")
+    hadd("            return 1000;")
+    hadd("        elsif r < 0 then")
+    hadd("            return 0;")
+    hadd("        end if;")
+    hadd("        return r;")
+    hadd("    end function;")
+    hadd("")
     hadd("    function hexbyte(s : string; pos : natural) return integer is")
     hadd("    begin")
     hadd("        return hexd(s(pos)) * 16 + hexd(s(pos + 1));")
@@ -438,6 +476,8 @@ def build_live_wrapper(
     add("begin")
     add("")
     add("    clk <= not clk after CLK_HALF when not done else '0';")
+    if clock is not None and _is_bit(clock):
+        add("    clk_bit <= to_bit(clk);")
     add("")
     add(f"    uut : entity work.{entity.name}")
     if entity.ports:
@@ -452,7 +492,7 @@ def build_live_wrapper(
         pm = []
         for p in entity.ports:
             if p is clock:
-                driver = "clk"
+                driver = "clk_bit" if _is_bit(p) else "clk"
             elif p.name.lower() in bus_by_port:
                 driver = bus_by_port[p.name.lower()]
             else:
@@ -466,10 +506,10 @@ def build_live_wrapper(
             # Element/scalar accesses are std_logic already — no conversion.
             # Value-bit b maps to right + b (downto) or right - b (ascending).
             if not sp["is_vec"] and sp["width"] == 1:
-                add(f"    obs({flat}) <= p_{sn[p.name]};")
+                add(f"    obs({flat}) <= {_sb(f'p_{sn[p.name]}', p)};")
             else:
                 elem = (sp["right"] + b) if sp["downto"] else (sp["right"] - b)
-                add(f"    obs({flat}) <= p_{sn[p.name]}({elem});")
+                add(f"    obs({flat}) <= {_sb(f'p_{sn[p.name]}({elem})', p)};")
     add("")
 
     # I²C device models on their open-drain buses ('H' pull-ups, exactly like
@@ -509,6 +549,192 @@ def build_live_wrapper(
             f"dq => {_sd_sig('dq')});")
     add("")
 
+    # Event-driven frame integration (default).  The legacy loop woke the
+    # wrapper on EVERY falling clock edge and re-sampled every tracked bit
+    # plus all 32 DIG×SEG cells — that bookkeeping, not the design, capped a
+    # multiplexed 7-segment design at ~0.3 M cycles/s (0.6 % of 50 MHz), so
+    # 1 Hz counters crawled and scan rates looked wrong.  Here the process
+    # sleeps until an OUTPUT changes (``wait on obs for <rest of frame>``)
+    # and integrates exact high-time between changes, which is also what
+    # the eye / a passive buzzer integrate on real hardware.  Zero-time
+    # (delta) glitches contribute no time and no edges.  VGA keeps the
+    # per-clock loop: its line sampler counts clock ticks.
+    event_mode = not has_vga
+
+    def _emit_event_steps() -> None:
+        dig_ids = sorted(coin_dig_exprs) if has_coin else []
+        seg_ids = sorted(coin_seg_exprs) if has_coin else []
+
+        def _refresh(ind: str) -> None:
+            if total_bits:
+                add(f"{ind}obs_cur := obs;")
+            for dd in dig_ids:
+                add(f"{ind}dig_cur({dd}) := {coin_dig_exprs[dd]};")
+            for ss in seg_ids:
+                add(f"{ind}seg_cur({ss}) := {coin_seg_exprs[ss]};")
+
+        def _integrate(ind: str) -> None:
+            """Accumulate the held values (obs_cur/dig_cur/seg_cur) over dt."""
+            if total_bits:
+                add(f"{ind}for i in obs_cur'range loop")
+                add(f"{ind}    if obs_cur(i) = '1' then")
+                add(f"{ind}        highv_t(i) := highv_t(i) + dt;")
+                add(f"{ind}    end if;")
+                add(f"{ind}end loop;")
+            for dd in dig_ids:
+                add(f"{ind}if dig_cur({dd}) = {dig_act} then")
+                for ss in seg_ids:
+                    cell = dd * n_seg + ss
+                    add(f"{ind}    if seg_cur({ss}) = {seg_act} then coin_t({cell}) := coin_t({cell}) + dt; end if;")
+                add(f"{ind}end if;")
+            if buzzer_index is not None:
+                add(f"{ind}if obs_cur({buzzer_index}) = '0' then")
+                add(f"{ind}    buzz_act_t := buzz_act_t + dt;")
+                add(f"{ind}end if;")
+
+        add("            elsif l'length >= 1 and l(1) = 'T' then")
+        add("                -- T<nnnnnnn>: advance n clock cycles, then report")
+        add("                n := num(buf, 2, %d);" % _MAX_STEP_DIGITS)
+        add("                if n > 0 then")
+        if total_bits:
+            add("                    for i in highv_t'range loop")
+            add("                        highv_t(i) := 0 fs;  -- per-frame duty window")
+            add("                    end loop;")
+        if has_coin:
+            add("                    for i in coin_t'range loop")
+            add("                        coin_t(i) := 0 fs;")
+            add("                        ghost_cnt(i) := 0;")
+            add("                        inst_seg(i) := 0;")
+            add("                    end loop;")
+            add("                    dig_edges := 0;")
+            add("                    any_ghost := false;")
+        add("                    buzz_act_t := 0 fs;")
+        # Same frame as the per-edge sampler: n falling edges f_1..f_n, each
+        # standing for the cycle [r_k, r_k + P) around it.  Wake once at f_1
+        # (registers settled after r_1), integrate events up to f_n, then
+        # add the half-cycle tail [f_n, r_n+1) that f_n's value represents.
+        add("                    wait until falling_edge(clk);")
+        _refresh("                    ")
+        periph_init_pos = len(lines)   # frame-start LCD/UART check goes here
+        add("                    fdur := n * CLK_PER;")
+        add("                    t_last := now - CLK_HALF;")
+        add("                    t_end := now + (n - 1) * CLK_PER;")
+        add("                    loop")
+        add("                        if now < t_end then")
+        if total_bits:
+            add("                            wait on obs for t_end - now;")
+        else:
+            add("                            wait for t_end - now;")
+        add("                        end if;")
+        add("                        t_now := now;")
+        add("                        if t_now > t_last then")
+        add("                            -- integrate the values held over [t_last, t_now)")
+        add("                            dt := t_now - t_last;")
+        _integrate("                            ")
+        if has_coin:
+            # Settled transition dig_set/seg_set -> dig_cur/seg_cur (it
+            # happened at t_last): scan edges + unblanked-mux ghosting.
+            add("                            seg_chg := false;")
+            add("                            dig_chg := false;")
+            add("                            prev_dig_on := false;")
+            for ss in seg_ids:
+                add(f"                            if seg_set({ss}) /= 'U' and seg_cur({ss}) /= seg_set({ss}) then seg_chg := true; end if;")
+            for dd in dig_ids:
+                add(f"                            if dig_set({dd}) = {dig_act} then prev_dig_on := true; end if;")
+                add(f"                            if dig_set({dd}) /= 'U' and dig_cur({dd}) = {dig_act} and dig_set({dd}) /= {dig_act} then")
+                add("                                dig_edges := dig_edges + 1;")
+                add("                                dig_chg := true;")
+                add("                            end if;")
+            add("                            if prev_dig_on and dig_chg and seg_chg then")
+            for dd in dig_ids:
+                add(f"                                if dig_cur({dd}) = {dig_act} and dig_set({dd}) /= {dig_act} then")
+                for ss in seg_ids:
+                    cell = dd * n_seg + ss
+                    add(f"                                    if seg_set({ss}) = {seg_act} and seg_cur({ss}) /= {seg_act} then ghost_cnt({cell}) := ghost_cnt({cell}) + 1; any_ghost := true; end if;")
+                add("                                end if;")
+            add("                            end if;")
+            add("                            dig_set := dig_cur;")
+            add("                            seg_set := seg_cur;")
+        if buzzer_index is not None:
+            bix = buzzer_index
+            add(f"                            if obs_cur({bix}) /= buzz_set then")
+            add("                                buzz_toggles := buzz_toggles + 1;  -- per-edge sampler count")
+            add(f"                                if (buzz_set = '0' or buzz_set = '1') and (obs_cur({bix}) = '0' or obs_cur({bix}) = '1') then")
+            add("                                    buzz_edges := buzz_edges + 1;")
+            add("                                    if buzz_edges = 1 then buzz_t1 := t_last; end if;")
+            add("                                    buzz_t2 := t_last;")
+            add("                                end if;")
+            add("                            end if;")
+            add(f"                            buzz_set := obs_cur({bix});")
+        add("                            t_last := t_now;")
+        add("                        end if;")
+        _refresh("                        ")
+        periph_mark = len(lines)
+        if has_lcd:
+            add(f"                        if lcd_e_v = '1' and to_x01(p_{sn[lcd_e]}) = '0' then")
+            add("                            -- HD44780 E falling edge: latch RS/RW/DB")
+            add("                            lcd_events := lcd_events + 1;")
+            add("                            if lcd_events <= %d then" % _MAX_LCD_EVENTS_PER_FRAME)
+            add("                            l := null;")
+            add("                            write(l, string'(\"L \"));")
+            add(f"                            write(l, std_logic'image(to_x01(p_{sn[lcd_rs]}))(2));")
+            add("                            write(l, string'(\" \"));")
+            if lcd_rw and str(lcd_rw).lower() in port_lowers:
+                add(f"                            write(l, std_logic'image(to_x01(p_{sn[next(pp.name for pp in entity.ports if pp.name.lower() == str(lcd_rw).lower())]}))(2));")
+            else:
+                add("                            write(l, string'(\"0\"));")
+            add("                            write(l, string'(\" \"));")
+            add("                            nv := 0;")
+            add("                            for i in 0 to 7 loop")
+            add(f"                                if to_x01(p_{sn[lcd_data]}(i)) = '1' then")
+            add("                                    nv := nv + 2 ** i;")
+            add("                                end if;")
+            add("                            end loop;")
+            add("                            write(l, nv);")
+            add("                            writeline(output, l);")
+            add("                            end if;")
+            add("                        end if;")
+            add(f"                        lcd_e_v := to_x01(p_{sn[lcd_e]});")
+        if has_uart_tx:
+            add(f"                        utx_now := to_x01(p_{sn[uart_tx_port]});")
+            add("                        if utx_prev /= utx_now then")
+            add("                            utx_count := utx_count + 1;")
+            add("                            if utx_count <= 512 then")
+            add("                                l := null;")
+            add("                                write(l, string'(\"X \"));")
+            add("                                write(l, integer(now / ONE_S));")
+            add("                                write(l, string'(\" \"));")
+            add("                                write(l, integer((now mod ONE_S) / ONE_NS));")
+            add("                                write(l, string'(\" \"));")
+            add("                                write(l, std_logic'image(utx_now)(2));")
+            add("                                writeline(output, l);")
+            add("                            end if;")
+            add("                            utx_prev := utx_now;")
+            add("                        end if;")
+        # Run the same capture once at f_1 too, so an E strobe / TX edge on
+        # the frame's first rising edge (and the initial TX idle level, as
+        # the per-edge sampler reported it) is never missed.
+        periph = [ln[4:] for ln in lines[periph_mark:]]
+        lines[periph_init_pos:periph_init_pos] = periph
+        add("                        exit when t_now >= t_end;")
+        add("                    end loop;")
+        add("                    dt := CLK_HALF;  -- tail: f_n's value holds until r_n+1")
+        _integrate("                    ")
+        if total_bits:
+            add("                    for i in highv_t'range loop")
+            add("                        highv(i) := permille(highv_t(i), fdur);")
+            add("                    end loop;")
+        if has_coin:
+            add("                    for i in coin_t'range loop")
+            add("                        coin(i) := permille(coin_t(i), fdur);")
+            add("                    end loop;")
+            for dd in dig_ids:
+                for ss in seg_ids:
+                    cell = dd * n_seg + ss
+                    add(f"                    if dig_cur({dd}) = {dig_act} and seg_cur({ss}) = {seg_act} then inst_seg({cell}) := 1; end if;")
+        add("                    buzz_active := buzz_act_t / CLK_PER;")
+        add("                end if;")
+
     add("    main : process")
     add("        variable l        : line;")
     add("        variable buf      : string(1 to 256);")
@@ -535,6 +761,30 @@ def build_live_wrapper(
         add("        variable seg_chg   : boolean := false;")
         add("        variable dig_chg   : boolean := false;")
         add("        variable prev_dig_on : boolean := false;")
+    if event_mode:
+        add("        variable t_end  : time := 0 fs;")
+        add("        variable t_last : time := 0 fs;")
+        add("        variable t_now  : time := 0 fs;")
+        add("        variable dt     : time := 0 fs;")
+        add("        variable fdur   : time := 0 fs;")
+        if total_bits:
+            add(f"        type timearr_t is array (0 to {total_bits - 1}) of time;")
+            add("        variable highv_t : timearr_t := (others => 0 fs);")
+            add(f"        variable obs_cur : std_logic_vector(0 to {total_bits - 1}) := (others => 'U');")
+        if has_coin:
+            add(f"        type cointm_t is array (0 to {n_coin - 1}) of time;")
+            add("        variable coin_t  : cointm_t := (others => 0 fs);")
+            add("        variable dig_cur : digst_t := (others => 'U');")
+            add("        variable seg_cur : segst_t := (others => 'U');")
+            add("        variable dig_set : digst_t := (others => 'U');")
+            add("        variable seg_set : segst_t := (others => 'U');")
+        add("        variable buzz_set   : std_logic := 'U';")
+        add("        variable buzz_act_t : time := 0 fs;")
+        if has_lcd:
+            add("        variable lcd_e_v : std_logic := '0';")
+    add("        variable buzz_edges   : integer := 0;  -- real 0<->1 edges in frame")
+    add("        variable buzz_t1      : time := 0 fs;  -- first buzzer edge in frame")
+    add("        variable buzz_t2      : time := 0 fs;  -- last buzzer edge in frame")
     add("        variable buzz_prev    : std_logic := 'U';")
     add("        variable buzz_toggles : integer := 0;")
     add("        variable buzz_active  : integer := 0;")
@@ -623,163 +873,171 @@ def build_live_wrapper(
     if int_inputs:
         add("                end if;")
     add("                wait for 1 ns;")
-    add("            elsif l'length >= 1 and l(1) = 'T' then")
-    add("                -- T<nnnnnnn>: advance n clock cycles, then report")
-    add("                n := num(buf, 2, %d);" % _MAX_STEP_DIGITS)
-    add("                if n > 0 then")
-    if total_bits:
-        add("                    for i in obs'range loop")
-        add("                        highv(i) := 0;  -- per-frame duty window")
-        add("                    end loop;")
-    if has_coin:
-        add("                    for i in coin'range loop")
-        add("                        coin(i) := 0;       -- per-frame coincidence window")
-        add("                        ghost_cnt(i) := 0;  -- unblanked same-edge bleed")
-        add("                        inst_seg(i) := 0;")
-        add("                    end loop;")
-        add("                    dig_edges := 0;")
-        add("                    any_ghost := false;")
-    add("                    for k in 1 to n loop")
-    add("                        wait until falling_edge(clk);")
-    if total_bits:
-        add("                        for i in obs'range loop")
-        add("                            if obs(i) = '1' then")
-        add("                                highv(i) := highv(i) + 1;")
-        add("                            end if;")
-        add("                        end loop;")
-    if has_coin:
-        add("                        seg_chg := false;")
-        add("                        dig_chg := false;")
-        add("                        prev_dig_on := false;")
-        for ss in sorted(coin_seg_exprs):
-            s_expr = coin_seg_exprs[ss]
-            add(f"                        if seg_prev({ss}) /= 'U' and {s_expr} /= seg_prev({ss}) then seg_chg := true; end if;")
-        for dd in sorted(coin_dig_exprs):
-            d_expr = coin_dig_exprs[dd]
-            add(f"                        if dig_prev({dd}) = {dig_act} then prev_dig_on := true; end if;")
-            add(f"                        if dig_prev({dd}) /= 'U' and {d_expr} = {dig_act} and dig_prev({dd}) /= {dig_act} then")
-            add("                            dig_edges := dig_edges + 1;")
-            add("                            dig_chg := true;")
-            add("                        end if;")
-        for dd in sorted(coin_dig_exprs):
-            d_expr = coin_dig_exprs[dd]
-            add(f"                        if {d_expr} = {dig_act} then")
+    if event_mode:
+        _emit_event_steps()
+    else:
+        add("            elsif l'length >= 1 and l(1) = 'T' then")
+        add("                -- T<nnnnnnn>: advance n clock cycles, then report")
+        add("                n := num(buf, 2, %d);" % _MAX_STEP_DIGITS)
+        add("                if n > 0 then")
+        if total_bits:
+            add("                    for i in obs'range loop")
+            add("                        highv(i) := 0;  -- per-frame duty window")
+            add("                    end loop;")
+        if has_coin:
+            add("                    for i in coin'range loop")
+            add("                        coin(i) := 0;       -- per-frame coincidence window")
+            add("                        ghost_cnt(i) := 0;  -- unblanked same-edge bleed")
+            add("                        inst_seg(i) := 0;")
+            add("                    end loop;")
+            add("                    dig_edges := 0;")
+            add("                    any_ghost := false;")
+        add("                    for k in 1 to n loop")
+        add("                        wait until falling_edge(clk);")
+        if total_bits:
+            add("                        for i in obs'range loop")
+            add("                            if obs(i) = '1' then")
+            add("                                highv(i) := highv(i) + 1;")
+            add("                            end if;")
+            add("                        end loop;")
+        if has_coin:
+            add("                        seg_chg := false;")
+            add("                        dig_chg := false;")
+            add("                        prev_dig_on := false;")
             for ss in sorted(coin_seg_exprs):
                 s_expr = coin_seg_exprs[ss]
-                cell_idx = dd * n_seg + ss
-                add(f"                            if {s_expr} = {seg_act} then")
-                add(f"                                coin({cell_idx}) := coin({cell_idx}) + 1;")
-                add(f"                                if k = n then inst_seg({cell_idx}) := 1; end if;")
-                add("                            end if;")
-                add(f"                            if prev_dig_on and dig_chg and seg_chg and dig_prev({dd}) /= {dig_act} and seg_prev({ss}) = {seg_act} and {s_expr} /= {seg_act} then")
-                add(f"                                ghost_cnt({cell_idx}) := ghost_cnt({cell_idx}) + 1;")
-                add("                                any_ghost := true;")
-                add("                            end if;")
+                add(f"                        if seg_prev({ss}) /= 'U' and {s_expr} /= seg_prev({ss}) then seg_chg := true; end if;")
+            for dd in sorted(coin_dig_exprs):
+                d_expr = coin_dig_exprs[dd]
+                add(f"                        if dig_prev({dd}) = {dig_act} then prev_dig_on := true; end if;")
+                add(f"                        if dig_prev({dd}) /= 'U' and {d_expr} = {dig_act} and dig_prev({dd}) /= {dig_act} then")
+                add("                            dig_edges := dig_edges + 1;")
+                add("                            dig_chg := true;")
+                add("                        end if;")
+            for dd in sorted(coin_dig_exprs):
+                d_expr = coin_dig_exprs[dd]
+                add(f"                        if {d_expr} = {dig_act} then")
+                for ss in sorted(coin_seg_exprs):
+                    s_expr = coin_seg_exprs[ss]
+                    cell_idx = dd * n_seg + ss
+                    add(f"                            if {s_expr} = {seg_act} then")
+                    add(f"                                coin({cell_idx}) := coin({cell_idx}) + 1;")
+                    add(f"                                if k = n then inst_seg({cell_idx}) := 1; end if;")
+                    add("                            end if;")
+                    add(f"                            if prev_dig_on and dig_chg and seg_chg and dig_prev({dd}) /= {dig_act} and seg_prev({ss}) = {seg_act} and {s_expr} /= {seg_act} then")
+                    add(f"                                ghost_cnt({cell_idx}) := ghost_cnt({cell_idx}) + 1;")
+                    add("                                any_ghost := true;")
+                    add("                            end if;")
+                add("                        end if;")
+            for dd in sorted(coin_dig_exprs):
+                d_expr = coin_dig_exprs[dd]
+                add(f"                        dig_prev({dd}) := {d_expr};")
+            for ss in sorted(coin_seg_exprs):
+                s_expr = coin_seg_exprs[ss]
+                add(f"                        seg_prev({ss}) := {s_expr};")
+        if buzzer_index is not None:
+            add(f"                        if obs({buzzer_index}) = '0' then")
+            add("                            buzz_active := buzz_active + 1;")
             add("                        end if;")
-        for dd in sorted(coin_dig_exprs):
-            d_expr = coin_dig_exprs[dd]
-            add(f"                        dig_prev({dd}) := {d_expr};")
-        for ss in sorted(coin_seg_exprs):
-            s_expr = coin_seg_exprs[ss]
-            add(f"                        seg_prev({ss}) := {s_expr};")
-    if buzzer_index is not None:
-        add(f"                        if obs({buzzer_index}) = '0' then")
-        add("                            buzz_active := buzz_active + 1;")
-        add("                        end if;")
-        add(f"                        if buzz_prev /= obs({buzzer_index}) then")
-        add("                            buzz_toggles := buzz_toggles + 1;")
-        add(f"                            buzz_prev := obs({buzzer_index});")
-        add("                        end if;")
-    if has_lcd:
-        add(f"                        if lcd_e_prev = '1' and to_x01(p_{sn[lcd_e]}) = '0' then")
-        add("                            -- HD44780 strobe captured mid-burst")
-        add("                            lcd_events := lcd_events + 1;")
-        add("                            if lcd_events <= %d then" % _MAX_LCD_EVENTS_PER_FRAME)
-        add("                            l := null;")
-        add("                            write(l, string'(\"L \"));")
-        add(f"                            write(l, std_logic'image(p_{sn[lcd_rs]})(2));")
-        add("                            write(l, string'(\" \"));")
-        add(f"                            write(l, std_logic'image(p_{sn[lcd_rw]})(2));")
-        add("                            write(l, string'(\" \"));")
-        add("                            nv := 0;")
-        add("                            for i in 0 to 7 loop")
-        add(f"                                if to_x01(p_{sn[lcd_data]}(i)) = '1' then")
-        add("                                    nv := nv + 2 ** i;")
-        add("                                end if;")
-        add("                            end loop;")
-        add("                            write(l, nv);")
-        add("                            writeline(output, l);")
-        add("                            end if;")
-        add("                        end if;")
-        add(f"                        lcd_e_prev <= to_x01(p_{sn[lcd_e]});")
-    if has_vga:
-        add(f"                        vs_now := to_x01(p_{sn[vga_vs]});")
-        add(f"                        hs_now := to_x01(p_{sn[vga_hs]});")
-        add("                        if vs_prev = '1' and vs_now = '0' then")
-        add("                            vga_line := 0; vga_slice := 0; vga_htick := 0;")
-        add("                        end if;")
-        add("                        if hs_prev = '1' and hs_now = '0' then")
-        add("                            -- completed line: emit 8 packed 3-bit active-region samples")
-        add("                            if vga_slice >= 8 and vga_line < 525 then")
-        add("                                vga_col := 0;")
-        add("                                for s in 0 to 7 loop")
-        add("                                    vga_col := vga_col * 8 + vga_samp(s);")
-        add("                                end loop;")
-        add("                                l := null;")
-        add("                                write(l, string'(\"G \"));")
-        add("                                write(l, vga_line);")
-        add("                                write(l, string'(\" \"));")
-        add("                                write(l, vga_col);")
-        add("                                writeline(output, l);")
-        add("                            end if;")
-        add("                            if vga_htick >= 16 then")
-        add("                                vga_hlen := vga_htick;")
-        add("                            end if;")
-        add("                            vga_line := vga_line + 1;")
-        add("                            vga_slice := 0;")
-        add("                            vga_htick := 0;")
-        add("                            -- Sample across active video (~18%..98% of line after HSYNC fall)")
-        add("                            if vga_hlen >= 32 then")
-        add("                                vga_next_t := (vga_hlen * 18) / 100;")
-        add("                                vga_step_t := (vga_hlen * 80) / 800;")
-        add("                                if vga_step_t < 1 then vga_step_t := 1; end if;")
-        add("                            else")
-        add("                                vga_next_t := 0;")
-        add("                                vga_step_t := 1;")
-        add("                            end if;")
-        add("                            for s in 0 to 7 loop")
-        add("                                vga_samp(s) := 0;")
-        add("                            end loop;")
-        add("                        else")
-        add("                            if vga_slice < 8 and vga_htick >= vga_next_t then")
-        add("                                vga_samp(vga_slice) := 0;")
-        add(f"                                if to_x01(p_{sn[vga_r]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 4; end if;")
-        add(f"                                if to_x01(p_{sn[vga_g]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 2; end if;")
-        add(f"                                if to_x01(p_{sn[vga_b]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 1; end if;")
-        add("                                vga_slice := vga_slice + 1;")
-        add("                                vga_next_t := vga_next_t + vga_step_t;")
-        add("                            end if;")
-        add("                            vga_htick := vga_htick + 1;")
-        add("                        end if;")
-        add("                        vs_prev := vs_now; hs_prev := hs_now;")
-    if has_uart_tx:
-        add(f"                        utx_now := to_x01(p_{sn[uart_tx_port]});")
-        add("                        if utx_prev /= utx_now then")
-        add("                            utx_count := utx_count + 1;")
-        add("                            if utx_count <= 512 then")
-        add("                                l := null;")
-        add("                                write(l, string'(\"X \"));")
-        add("                                write(l, integer(now / ONE_S));")
-        add("                                write(l, string'(\" \"));")
-        add("                                write(l, integer((now mod ONE_S) / ONE_NS));")
-        add("                                write(l, string'(\" \"));")
-        add("                                write(l, std_logic'image(utx_now)(2));")
-        add("                                writeline(output, l);")
-        add("                            end if;")
-        add("                            utx_prev := utx_now;")
-        add("                        end if;")
-    add("                    end loop;")
-    add("                end if;")
+            add(f"                        if buzz_prev /= obs({buzzer_index}) then")
+            add("                            buzz_toggles := buzz_toggles + 1;")
+            add("                            if buzz_prev = '0' or buzz_prev = '1' then")
+            add("                                buzz_edges := buzz_edges + 1;")
+            add("                                if buzz_edges = 1 then buzz_t1 := now; end if;")
+            add("                                buzz_t2 := now;")
+            add("                            end if;")
+            add(f"                            buzz_prev := obs({buzzer_index});")
+            add("                        end if;")
+        if has_lcd:
+            add(f"                        if lcd_e_prev = '1' and to_x01(p_{sn[lcd_e]}) = '0' then")
+            add("                            -- HD44780 strobe captured mid-burst")
+            add("                            lcd_events := lcd_events + 1;")
+            add("                            if lcd_events <= %d then" % _MAX_LCD_EVENTS_PER_FRAME)
+            add("                            l := null;")
+            add("                            write(l, string'(\"L \"));")
+            add(f"                            write(l, std_logic'image(p_{sn[lcd_rs]})(2));")
+            add("                            write(l, string'(\" \"));")
+            add(f"                            write(l, std_logic'image(p_{sn[lcd_rw]})(2));")
+            add("                            write(l, string'(\" \"));")
+            add("                            nv := 0;")
+            add("                            for i in 0 to 7 loop")
+            add(f"                                if to_x01(p_{sn[lcd_data]}(i)) = '1' then")
+            add("                                    nv := nv + 2 ** i;")
+            add("                                end if;")
+            add("                            end loop;")
+            add("                            write(l, nv);")
+            add("                            writeline(output, l);")
+            add("                            end if;")
+            add("                        end if;")
+            add(f"                        lcd_e_prev <= to_x01(p_{sn[lcd_e]});")
+        if has_vga:
+            add(f"                        vs_now := to_x01(p_{sn[vga_vs]});")
+            add(f"                        hs_now := to_x01(p_{sn[vga_hs]});")
+            add("                        if vs_prev = '1' and vs_now = '0' then")
+            add("                            vga_line := 0; vga_slice := 0; vga_htick := 0;")
+            add("                        end if;")
+            add("                        if hs_prev = '1' and hs_now = '0' then")
+            add("                            -- completed line: emit 8 packed 3-bit active-region samples")
+            add("                            if vga_slice >= 8 and vga_line < 525 then")
+            add("                                vga_col := 0;")
+            add("                                for s in 0 to 7 loop")
+            add("                                    vga_col := vga_col * 8 + vga_samp(s);")
+            add("                                end loop;")
+            add("                                l := null;")
+            add("                                write(l, string'(\"G \"));")
+            add("                                write(l, vga_line);")
+            add("                                write(l, string'(\" \"));")
+            add("                                write(l, vga_col);")
+            add("                                writeline(output, l);")
+            add("                            end if;")
+            add("                            if vga_htick >= 16 then")
+            add("                                vga_hlen := vga_htick;")
+            add("                            end if;")
+            add("                            vga_line := vga_line + 1;")
+            add("                            vga_slice := 0;")
+            add("                            vga_htick := 0;")
+            add("                            -- Sample across active video (~18%..98% of line after HSYNC fall)")
+            add("                            if vga_hlen >= 32 then")
+            add("                                vga_next_t := (vga_hlen * 18) / 100;")
+            add("                                vga_step_t := (vga_hlen * 80) / 800;")
+            add("                                if vga_step_t < 1 then vga_step_t := 1; end if;")
+            add("                            else")
+            add("                                vga_next_t := 0;")
+            add("                                vga_step_t := 1;")
+            add("                            end if;")
+            add("                            for s in 0 to 7 loop")
+            add("                                vga_samp(s) := 0;")
+            add("                            end loop;")
+            add("                        else")
+            add("                            if vga_slice < 8 and vga_htick >= vga_next_t then")
+            add("                                vga_samp(vga_slice) := 0;")
+            add(f"                                if to_x01(p_{sn[vga_r]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 4; end if;")
+            add(f"                                if to_x01(p_{sn[vga_g]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 2; end if;")
+            add(f"                                if to_x01(p_{sn[vga_b]}) = '1' then vga_samp(vga_slice) := vga_samp(vga_slice) + 1; end if;")
+            add("                                vga_slice := vga_slice + 1;")
+            add("                                vga_next_t := vga_next_t + vga_step_t;")
+            add("                            end if;")
+            add("                            vga_htick := vga_htick + 1;")
+            add("                        end if;")
+            add("                        vs_prev := vs_now; hs_prev := hs_now;")
+        if has_uart_tx:
+            add(f"                        utx_now := to_x01(p_{sn[uart_tx_port]});")
+            add("                        if utx_prev /= utx_now then")
+            add("                            utx_count := utx_count + 1;")
+            add("                            if utx_count <= 512 then")
+            add("                                l := null;")
+            add("                                write(l, string'(\"X \"));")
+            add("                                write(l, integer(now / ONE_S));")
+            add("                                write(l, string'(\" \"));")
+            add("                                write(l, integer((now mod ONE_S) / ONE_NS));")
+            add("                                write(l, string'(\" \"));")
+            add("                                write(l, std_logic'image(utx_now)(2));")
+            add("                                writeline(output, l);")
+            add("                            end if;")
+            add("                            utx_prev := utx_now;")
+            add("                        end if;")
+        add("                    end loop;")
+        add("                end if;")
     # ----- frame emission -----
     add("                l := null;")
     add("                write(l, string'(\"F \"));")
@@ -800,7 +1058,7 @@ def build_live_wrapper(
         sp = pspec[p.name]
         is_meta_vec = sp["is_vec"] or sp["width"] > 1
         if not is_meta_vec:
-            add(f"                write(l, string'(\"V {p.name}=\" & std_logic'image(p_{sn[p.name]})(2)));")
+            add(f"                write(l, string'(\"V {p.name}=\" & std_logic'image({_sb(f'p_{sn[p.name]}', p)})(2)));")
         else:
             add(f"                write(l, string'(\"V {p.name}=\" & metastr({_sl(f'p_{sn[p.name]}', p)})));")
         add("                writeline(output, l);")
@@ -812,7 +1070,8 @@ def build_live_wrapper(
             add(f"                write(l, string'(\"D {p.name} \"));")
             for b in range(w):
                 idx = base + b
-                add(f"                write(l, highv({idx}) * 1000 / n);")
+                add(f"                write(l, highv({idx}));" if event_mode
+                    else f"                write(l, highv({idx}) * 1000 / n);")
                 if b < w - 1:
                     add("                write(l, string'(\",\"));")
             add("                writeline(output, l);")
@@ -821,7 +1080,8 @@ def build_live_wrapper(
         add("                if n > 0 then")
         add("                write(l, string'(\"C \"));")
         add("                for i in coin'range loop")
-        add("                    write(l, coin(i) * 1000 / n);")
+        add("                    write(l, coin(i));" if event_mode
+            else "                    write(l, coin(i) * 1000 / n);")
         add(f"                    if i < {n_coin - 1} then")
         add("                        write(l, string'(\",\"));")
         add("                    end if;")
@@ -858,8 +1118,22 @@ def build_live_wrapper(
         add("                write(l, buzz_toggles);")
         add("                write(l, string'(\" \"));")
         add("                write(l, buzz_active);")
+        add("                -- exact edge timestamps (ns before the frame end) so the")
+        add("                -- UI derives pitch from edge spacing, not toggle counts")
+        add("                -- B <toggles> <active> <firstAgoNs> <lastAgoNs> <edges>")
+        add("                if buzz_edges > 0 and (now - buzz_t1) < 2000 ms then")
+        add("                    write(l, string'(\" \"));")
+        add("                    write(l, integer((now - buzz_t1) / ONE_NS));")
+        add("                    write(l, string'(\" \"));")
+        add("                    write(l, integer((now - buzz_t2) / ONE_NS));")
+        add("                else")
+        add("                    write(l, string'(\" -1 -1\"));")
+        add("                end if;")
+        add("                write(l, string'(\" \"));")
+        add("                write(l, buzz_edges);")
         add("                writeline(output, l);")
         add("                buzz_toggles := 0;")
+        add("                buzz_edges := 0;")
         add("                buzz_active := 0;")
     add("                write(l, string'(\"END\"));")
     add("                writeline(output, l);")

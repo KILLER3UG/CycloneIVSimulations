@@ -88,6 +88,24 @@ export function createWaveformView(host, { onValuesAt } = {}) {
         requestAnimationFrame(() => { drawQueued = false; draw(); });
     }
 
+    // Live streaming arrives at up to ~30-60 frames/s; a full canvas redraw
+    // per frame is wasted work.  Cap live redraws at ~15 Hz and skip them
+    // entirely while the waveform pane is hidden (offsetParent === null) or
+    // the tab is in the background — the next visible append catches up.
+    let liveDrawTimer = null;
+    let lastLiveDraw = 0;
+    const LIVE_DRAW_MS = 66;
+    function scheduleLiveDraw() {
+        if (liveDrawTimer) return;
+        if (document.hidden || canvas.offsetParent === null) return;
+        const wait = Math.max(0, LIVE_DRAW_MS - (performance.now() - lastLiveDraw));
+        liveDrawTimer = setTimeout(() => {
+            liveDrawTimer = null;
+            lastLiveDraw = performance.now();
+            scheduleDraw();
+        }, wait);
+    }
+
     function setSignals(list) {
         signals = list || [];
         visible = new Set(
@@ -132,7 +150,7 @@ export function createWaveformView(host, { onValuesAt } = {}) {
             view = { t0: tMin, t1: Math.max(duration, tMin + 1) };
         }
         empty.classList.add("hidden");
-        scheduleDraw();
+        scheduleLiveDraw();
     }
 
     function ensureVisible(name) {

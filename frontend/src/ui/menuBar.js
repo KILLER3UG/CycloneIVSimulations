@@ -105,6 +105,7 @@ const MENUS = [
     {
         label: "Window",
         items: [
+            { id: "home", label: "Home" },
             { id: "win-sources", label: "Source Editor" },
             { id: "win-report", label: "Compilation Report" },
             { id: "win-pinmap", label: "Pin Planner" },

@@ -2602,3 +2602,107 @@ body {
 .upd-bar { background: linear-gradient(90deg, #0078d4, #2563eb); }
 .upd-progress span { color: #111111; font-weight: 600; text-shadow: none; }
 
+
+/* ======================================================================
+   Quartus Prime 18.1 fidelity pass: toolbar scale, Tasks % boxes, wide
+   centered document tabs, Home start page, Messages font.
+   ====================================================================== */
+
+/* Toolbar: Quartus uses ~24px glyphs on a 34px bar. */
+#app { grid-template-rows: 24px 36px minmax(0, 1fr) auto 22px; }
+#toolbar { height: 36px; padding: 0 8px; }
+.q-tool-btn { width: 30px; height: 30px; padding: 3px; }
+.q-tool-btn .icon { width: 22px; height: 22px; }
+.tb-sep { height: 24px; margin: 0 5px; }
+.tb-proj-select select { height: 24px; min-width: 170px; max-width: 220px; font-size: 12px; }
+
+/* Tasks: wider status column with Quartus progress boxes. */
+.tk-h-gutter { flex: 0 0 40px; width: 40px; }
+.tk-glyph { flex: 0 0 40px; width: 40px; }
+.tk-glyph.pct { padding: 2px 3px; }
+.tk-pct {
+    position: relative; display: block; width: 100%; height: 16px;
+    background: #ffffff; border: 1px solid #333333; overflow: hidden;
+}
+.tk-pct-fill {
+    position: absolute; inset: 0 auto 0 0; width: var(--p, 0%);
+    background: #0a8a0a; transition: width 0.25s linear;
+}
+.tk-pct-txt {
+    position: relative; display: block; text-align: center;
+    font: 700 11px/14px "Segoe UI", Tahoma, sans-serif; color: #111111;
+}
+.tk-pct.hi .tk-pct-txt { color: #ffffff; }
+/* Stages in the running flow are amber (Quartus), finished ones green. */
+.tk-row.queued .tk-label { color: #c79100; }
+.tk-row.active { background: transparent; font-weight: 400; }
+.tk-row.active:hover { background: #e8f2fc; }
+.tk-row.done .tk-label { color: #008000; }
+.tk-row.error .tk-label { color: #cc0000; }
+.tk-glyph.done { color: #10a010; font-size: 15px; }
+
+/* Document tabs: wide, title centered, close box at the right edge. */
+.center-tabs { height: 27px; flex: 0 0 27px; }
+.ct-tab {
+    height: 25px; flex: 0 1 300px; min-width: 124px; max-width: 440px; padding: 0 6px;
+    justify-content: space-between; background: #e9e9e9; font-size: 12.5px;
+}
+.ct-tab > span:not(.ct-ico):not(.ct-close) {
+    flex: 1 1 auto; text-align: center; overflow: hidden; text-overflow: ellipsis; padding: 0 8px;
+}
+.ct-tab.active { font-weight: 400; }
+.ct-close { width: 14px; height: 14px; line-height: 12px; flex: 0 0 14px; }
+.ct-tab:not(.active) .ct-close { background: transparent; color: #8a8a8a; border: 1px solid #b0b0b0; line-height: 11px; }
+.ct-home-tab { flex-basis: 320px; }
+.ct-files { flex: 0 1 auto; min-width: min-content; }
+.ct-files .ct-tab { flex: 0 1 300px; }
+
+/* Home start page. */
+#center-home.center-pane { flex-direction: column; overflow: auto; background: #0068c6; }
+.home-page { color: #ffffff; font-family: "Segoe UI", Tahoma, sans-serif; }
+.hp-main { flex: 1 1 auto; padding: 14px 12px 24px; min-height: 0; }
+.hp-title { margin: 6px 0 12px; font-size: 18px; font-weight: 600; color: #ffffff; }
+.hp-recent { list-style: none; margin: 0 0 26px; padding: 0 0 0 32px; }
+.hp-recent li { margin: 0 0 3px; }
+.hp-recent-item {
+    display: inline-flex; align-items: center; gap: 6px; padding: 1px 2px;
+    background: transparent; border: 0; color: #ffffff; font-size: 12px; cursor: pointer; text-align: left;
+}
+.hp-recent-item:hover b, .hp-recent-item:hover .hp-recent-path { text-decoration: underline; }
+.hp-recent-item b { font-weight: 700; }
+.hp-recent-path { color: #e8f1fb; }
+.hp-recent-ico { display: inline-grid; place-items: center; width: 14px; height: 14px;
+    background: #ffffff; color: #0068c6; border-radius: 1px; }
+.hp-recent-ico .icon { width: 12px; height: 12px; }
+.hp-recent-empty { color: #d6e6f7; font-size: 12px; }
+.hp-big-row, .hp-tile-row { display: flex; justify-content: center; gap: 12px; margin-bottom: 16px; }
+.hp-big {
+    width: 160px; height: 50px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    background: #ffffff; color: #0a4f9c; border: 0; font-size: 12px; cursor: pointer;
+}
+.hp-big-ico .icon { width: 26px; height: 26px; }
+.hp-tile {
+    width: 92px; height: 46px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    background: #ffffff; color: #0a4f9c; border: 0; font-size: 10px; cursor: pointer;
+}
+.hp-tile-ico .icon { width: 20px; height: 20px; color: #0071c5; }
+.hp-big:hover, .hp-tile:hover { background: #e6f1fc; }
+.hp-foot {
+    flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; position: relative;
+    padding: 10px 14px; background: #003c78; font-size: 11px;
+}
+.hp-check { display: inline-flex; align-items: center; gap: 6px; color: #ffffff; cursor: pointer; width: max-content; }
+.hp-brand {
+    position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+    font: italic 700 20px/1 "Segoe UI", sans-serif; color: #ffffff; letter-spacing: -0.5px;
+    border: 2px solid #ffffff; border-radius: 50%; padding: 3px 7px;
+}
+
+/* Messages: Quartus monospace size + colors (info green, warning blue). */
+.msg-row { font-size: 12.5px; }
+.msg-row.sev-info .m-id, .msg-row.sev-info .m-text { color: #008000; }
+.msg-row.sev-warning .m-id, .msg-row.sev-warning .m-text { color: #0000e0; }
+
+/* Smart pin assigner button (Pin Planner toolbar). */
+.pp-btn.pp-ai { background: #0071c5; color: #ffffff; border-color: #005a9e; font-weight: 600; }
+.pp-btn.pp-ai:hover { background: #005a9e; color: #ffffff; }

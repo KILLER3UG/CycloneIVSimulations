@@ -53,6 +53,7 @@ export function createCompilationReportView(root) {
     `;
 
     let currentReport = null;
+    let pending = null;
     let activeSec = "flow";
     let filterText = "";
 
@@ -119,6 +120,20 @@ export function createCompilationReportView(root) {
         if (bannerEl) bannerEl.textContent = meta.label;
         updateTimingHighlight();
 
+        if (!currentReport && pending) {
+            // Quartus opens the report as soon as a compile starts and shows
+            // a partial Flow Summary ("In progress - <date>") until it ends.
+            bodyEl.innerHTML = activeSec === "flow"
+                ? renderFlatKv([
+                    ["Flow Status", pending.status],
+                    ["Quartus Prime Version", pending.version || "—"],
+                    ["Revision Name", pending.projectName],
+                    ["Top-level Entity Name", pending.topEntity || pending.projectName],
+                    ["Family", "Cyclone IV E"],
+                ])
+                : `<div class="cr-empty">${esc(meta.label)} will be available when the compilation finishes.</div>`;
+            return;
+        }
         if (!currentReport) {
             bodyEl.innerHTML = `<div class="cr-empty">Compile a design (Ctrl+L) to generate the Compilation Report.</div>`;
             return;
@@ -191,8 +206,30 @@ export function createCompilationReportView(root) {
 
     function setReport(report) {
         currentReport = report || null;
+        pending = null;
         render();
     }
 
-    return { setReport, root };
+    // Quartus date stamp: "Fri Dec 04 13:44:01 2026".
+    function quartusDate(d) {
+        const p2 = (n) => String(n).padStart(2, "0");
+        const day = d.toLocaleDateString("en-US", { weekday: "short" });
+        const mon = d.toLocaleDateString("en-US", { month: "short" });
+        return `${day} ${mon} ${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())} ${d.getFullYear()}`;
+    }
+
+    function setInProgress({ projectName, topEntity, version, startedAt } = {}) {
+        currentReport = null;
+        const stamp = quartusDate(startedAt instanceof Date ? startedAt : new Date());
+        pending = { projectName: projectName || "design", topEntity, version, stamp, status: `In progress - ${stamp}` };
+        render();
+    }
+
+    function setFlowStatus(text) {
+        if (!pending) return;
+        pending.status = `${text} - ${pending.stamp}`;
+        render();
+    }
+
+    return { setReport, setInProgress, setFlowStatus, root };
 }

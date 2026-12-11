@@ -9,6 +9,10 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+cyclone-core = { path = "../crates/cyclone-core" }
+cyclone-server = { path = "../crates/cyclone-server" }
+axum = "0.8"
+tokio = { workspace = true }
 tauri = { version = "2", features = [] }
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"

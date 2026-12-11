@@ -10,6 +10,7 @@ import { icon } from "./icons.js";
 
 const TASK_STATES = {
     idle: { glyph: "", cls: "" },
+    queued: { glyph: "", cls: "" },
     run: { glyph: "&#9696;", cls: "run" },
     done: { glyph: "&#10003;", cls: "done" },
     error: { glyph: "&#10007;", cls: "error" },
@@ -256,29 +257,43 @@ export function createLeftDock(navigatorHost, tasksHost, h) {
             </button>`).join("") || `<div class="nv-empty">No examples.</div>`;
     }
 
-    function setTask(index, state, durationText) {
-        const row = tasksHost.querySelector(`[data-task="${index}"]`);
-        if (!row) return;
+    // Quartus status column: a white box with a green fill bar and "NN%"
+    // while a stage runs (and "0%" for stages still queued in the flow), a
+    // green check when done, a red cross on error.
+    function paintGlyph(glyph, state, pct) {
+        if (!glyph) return;
         const spec = TASK_STATES[state] || TASK_STATES.idle;
-        const glyph = row.querySelector("[data-glyph]");
-        if (glyph) {
-            glyph.innerHTML = spec.glyph;
-            glyph.className = `tk-glyph ${spec.cls}${state === "run" ? " spin" : ""}`;
+        const showPct = state === "queued" || (state === "run" && Number.isFinite(pct));
+        if (showPct) {
+            const p = state === "queued" ? 0 : Math.max(0, Math.min(100, Math.round(pct)));
+            glyph.className = "tk-glyph pct";
+            glyph.innerHTML = `<span class="tk-pct${p >= 55 ? " hi" : ""}" style="--p:${p}%"><span class="tk-pct-fill"></span><span class="tk-pct-txt">${p}%</span></span>`;
+            return;
         }
+        glyph.innerHTML = spec.glyph;
+        glyph.className = `tk-glyph ${spec.cls}${state === "run" ? " spin" : ""}`;
+    }
+
+    function paintRow(row, state) {
         row.classList.toggle("active", state === "run");
+        row.classList.toggle("queued", state === "queued" || state === "run");
         row.classList.toggle("done", state === "done");
         row.classList.toggle("error", state === "error");
+    }
+
+    function setTask(index, state, durationText, pct) {
+        const row = tasksHost.querySelector(`[data-task="${index}"]`);
+        if (!row) return;
+        paintGlyph(row.querySelector("[data-glyph]"), state, pct);
+        paintRow(row, state);
         const time = row.querySelector("[data-time]");
         if (time) time.textContent = durationText || "";
     }
 
-    function setMasterState(state, durationText = "") {
-        const glyph = tasksHost.querySelector("#tk-master-glyph");
-        const spec = TASK_STATES[state] || TASK_STATES.idle;
-        if (glyph) {
-            glyph.innerHTML = spec.glyph;
-            glyph.className = `tk-glyph ${spec.cls}${state === "run" ? " spin" : ""}`;
-        }
+    function setMasterState(state, durationText = "", pct) {
+        paintGlyph(tasksHost.querySelector("#tk-master-glyph"), state, pct);
+        const parent = tasksHost.querySelector('[data-task-parent="compile"]');
+        if (parent) paintRow(parent, state);
         const time = tasksHost.querySelector("#tk-master-time");
         if (time) time.textContent = durationText || "";
     }

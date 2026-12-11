@@ -139,6 +139,41 @@ def _configure_file_logging() -> None:
         pass
 
 
+def _publish_agent_api(host: str, port: int) -> None:
+    try:
+        from .agent_bridge import write_discovery
+        write_discovery(host, port)
+    except Exception:
+        pass
+
+
+def _cmd_pins(args: argparse.Namespace) -> int:
+    """Smart pin assignment from the command line (no running app needed)."""
+    from .device import BOARD
+    from .pin_assigner import apply_to_qsf, auto_assign, board_pin_table, format_report, read_qsf_assignments
+    from .workspace import scan_workspace
+
+    if args.pins_action == "table":
+        for r in board_pin_table(BOARD):
+            print(f"{r['pin']:<8} {r['role']:<9} {r['label']}")
+        return 0
+    project = Path(args.dir).expanduser().resolve()
+    snap = scan_workspace(project)
+    sources = [(f["name"], f.get("content") or "") for f in snap.get("files", [])]
+    result = auto_assign(sources, BOARD, top=args.top)
+    if result.get("ok") and args.only_missing:
+        existing = read_qsf_assignments(project, result["top"])
+        result = auto_assign(sources, BOARD, top=result["top"], existing=existing)
+    print(format_report(result))
+    if not result.get("ok"):
+        return 1
+    if not args.dry_run and result["assignments"]:
+        qsf = apply_to_qsf(project, result["top"], result["assignments"])
+        print()
+        print(f"wrote {qsf}")
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
     from .server import app
@@ -153,6 +188,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             print("Cannot combine --reload with --port 0; falling back to 8080", file=sys.stderr, flush=True)
             args.port = 8080
         print(f"CYCLONE_PORT={args.port}", flush=True)
+        _publish_agent_api(args.host, args.port)
         print(f"Starting Cyclone IV simulator on http://{args.host}:{args.port}", flush=True)
         uvicorn.run(
             "backend.server:app",
@@ -169,6 +205,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         sock.listen(128)
         actual_port = sock.getsockname()[1]
         print(f"CYCLONE_PORT={actual_port}", flush=True)
+        _publish_agent_api(args.host, actual_port)
         print(f"Starting Cyclone IV simulator on http://{args.host}:{actual_port}", flush=True)
         config = uvicorn.Config(
             app,
@@ -204,6 +241,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--out", help="write the raw VCD to this path (requires CYCLESIM_KEEP_DIR=1)")
     run.add_argument("--json", action="store_true", help="print the full JSON result")
     run.set_defaults(func=_cmd_run)
+
+    pins = sub.add_parser("pins", help="smart pin assignment for a project folder")
+    pins.add_argument("pins_action", choices=["assign", "table"])
+    pins.add_argument("dir", nargs="?", default=".", help="project folder (default: current)")
+    pins.add_argument("--top", default=None, help="top-level entity name")
+    pins.add_argument("--dry-run", action="store_true", help="print only, do not write the .qsf")
+    pins.add_argument("--only-missing", action="store_true", help="keep pins already in the .qsf")
+    pins.set_defaults(func=_cmd_pins)
 
     serve = sub.add_parser("serve", help="start the HTTP/WebSocket server")
     serve.add_argument("--host", default="127.0.0.1")

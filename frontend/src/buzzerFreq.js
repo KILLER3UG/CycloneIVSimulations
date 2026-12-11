@@ -36,6 +36,10 @@ export function resetBuzzerFreqWindow(win) {
     win.pendingActiveCycles = 0;
     win.lastFreq = 0;
     win.lastDuty = 0.5;
+    win.edgePts = [];
+    win.edgeFrames = [];
+    win.edgeCount = 0;
+    win.lastEdgeT = undefined;
 }
 
 /**
@@ -45,8 +49,15 @@ export function resetBuzzerFreqWindow(win) {
  * drop out, while silencing cleanly as soon as simulated silence exceeds the
  * tone's expected half-period gap.
  */
-export function stepLiveBuzzer(win, bz, cycles, clockPeriodNs = 20) {
+export function stepLiveBuzzer(win, bz, cycles, clockPeriodNs = 20, frameEndNs = undefined) {
     if (!win) return { active: false, freq: 0, duty: 0 };
+    // Exact path: the engine reports the first/last edge time of the frame,
+    // so pitch comes from real edge spacing (independent of frame length and
+    // of any silence before the key press). Legacy count-based path below.
+    const endNs = Number(frameEndNs);
+    if (Number.isFinite(endNs) && endNs > 0 && bz && Number.isFinite(Number(bz.edges))) {
+        return stepEdgeBuzzer(win, bz, cycles, endNs);
+    }
     const safeCycles = Math.max(1, Number(cycles) || 1);
     const clkNs = Number(clockPeriodNs) > 0 ? Number(clockPeriodNs) : 20;
     const frameNs = safeCycles * clkNs;
@@ -108,6 +119,119 @@ export function stepLiveBuzzer(win, bz, cycles, clockPeriodNs = 20) {
         return { active: false, freq: 0, duty: 0 };
     }
     return { active: true, freq: tracked, duty: win.lastDuty || 0.5 };
+}
+
+// ---------------------------------------------------------------------------
+// Edge-timestamp tracker.
+//
+// Each frame contributes up to two exact points (cumulative edge index, sim
+// time in ns): its first and last buzzer edge. Frequency over any span is
+//   f = Δedges / (2 · Δt)
+// which is exact for a steady square wave no matter how the frames slice it.
+// Spans with an EVEN edge count cover whole periods, so asymmetric duty
+// cycles never bias the estimate. A whole-period local estimate that departs
+// from the window by > BUZZER_EDGE_SWITCH restarts the window (tone change).
+// ---------------------------------------------------------------------------
+export const BUZZER_EDGE_MIN_EDGES = 32;
+export const BUZZER_EDGE_SWITCH = 0.04;
+const BUZZER_MAX_HALF_NS = 0.5e9 / 20;   // 20 Hz: longest audible half-period
+const BUZZER_MAX_POINTS = 512;
+
+function edgeFreqFrom(points, newest) {
+    // Oldest point whose span to `newest` is an even, non-zero edge count.
+    for (let i = 0; i < points.length; i += 1) {
+        const p = points[i];
+        const de = newest.e - p.e;
+        if (de <= 0) break;
+        if (de % 2 === 0 && newest.t > p.t) return de / (2 * (newest.t - p.t) * 1e-9);
+    }
+    // Only odd spans so far (e.g. the first two edges): a half-period alone
+    // misreads any non-50 % duty, so stay silent until one whole period.
+    return 0;
+}
+
+function localEdgeFreq(points, newest) {
+    // Smallest whole-period (even) span ending at the newest edge.
+    for (let i = points.length - 2; i >= 0; i -= 1) {
+        const p = points[i];
+        const de = newest.e - p.e;
+        if (de >= 2 && de % 2 === 0 && newest.t > p.t) {
+            return { freq: de / (2 * (newest.t - p.t) * 1e-9), index: i };
+        }
+    }
+    return null;
+}
+
+function stepEdgeBuzzer(win, bz, cycles, endNs) {
+    const safeCycles = Math.max(1, Number(cycles) || 1);
+    // `edges` counts real 0<->1 transitions (never the power-on U -> level).
+    const toggles = Number.isFinite(Number(bz?.firstAgoNs)) ? Math.max(0, Number(bz?.edges) || 0) : 0;
+    const activeCycles = Math.max(0, Number(bz?.activeCycles) || 0);
+    if (!win.edgePts) win.edgePts = [];
+    if (!win.edgeFrames) win.edgeFrames = [];
+    if (!Number.isFinite(win.edgeCount)) win.edgeCount = 0;
+
+    // Longest legal edge gap: one whole period (a 10 % duty wave has a 0.9 P
+    // half) plus margin; before the first whole period, the 20 Hz limit.
+    const silenceLimit = () => {
+        const f = win.lastFreq || 0;
+        if (f <= 0) return BUZZER_MAX_HALF_NS * 2.4;
+        return Math.min(BUZZER_MAX_HALF_NS * 2.4, Math.max(200_000, 1.5e9 / f));
+    };
+    const clear = () => {
+        win.edgePts = [];
+        win.edgeFrames = [];
+        win.lastEdgeT = undefined;
+        win.lastFreq = 0;
+        win.lastDuty = 0.5;
+    };
+
+    if (toggles > 0) {
+        const t1 = endNs - Math.max(0, Number(bz.firstAgoNs) || 0);
+        const t2 = endNs - Math.max(0, Number(bz.lastAgoNs) || 0);
+        // A gap longer than the current half-period means the tone stopped
+        // and restarted: never bridge silence into the pitch estimate.
+        if (Number.isFinite(win.lastEdgeT) && t1 - win.lastEdgeT > silenceLimit()) clear();
+        win.edgePts.push({ e: win.edgeCount + 1, t: t1 });
+        if (toggles > 1) win.edgePts.push({ e: win.edgeCount + toggles, t: t2 });
+        win.edgeCount += toggles;
+        win.lastEdgeT = t2;
+    } else if (!Number.isFinite(win.lastEdgeT) || endNs - win.lastEdgeT > silenceLimit()) {
+        clear();
+        return { active: false, freq: 0, duty: 0 };
+    }
+
+    win.edgeFrames.push({ cycles: safeCycles, active: activeCycles, end: endNs });
+    const pts = win.edgePts;
+    const newest = pts[pts.length - 1];
+    if (!newest) return { active: false, freq: 0, duty: 0 };
+
+    // Tone switch: a whole-period local estimate that disagrees restarts
+    // the window at the start of that period.
+    const current = edgeFreqFrom(pts, newest);
+    const local = localEdgeFreq(pts, newest);
+    if (local && current > 0 && Math.abs(local.freq - current) > current * BUZZER_EDGE_SWITCH) {
+        pts.splice(0, local.index);
+    }
+    // Trim: keep at least MIN_EDGES edges of history (accuracy for odd spans
+    // and asymmetric duty) but no more than that plus the newest frame.
+    while (pts.length > 2 && (newest.e - pts[1].e) >= BUZZER_EDGE_MIN_EDGES) pts.shift();
+    while (pts.length > BUZZER_MAX_POINTS) pts.shift();
+    const oldestT = pts[0].t;
+    while (win.edgeFrames.length > 1 && win.edgeFrames[0].end < oldestT) win.edgeFrames.shift();
+    while (win.edgeFrames.length > BUZZER_MAX_POINTS) win.edgeFrames.shift();
+
+    const freq = edgeFreqFrom(pts, newest);
+    let totC = 0;
+    let totA = 0;
+    for (const f of win.edgeFrames) { totC += f.cycles; totA += f.active; }
+    const duty = totC > 0 ? Math.min(1, Math.max(0, totA / totC)) : 0.5;
+    if (freq >= 20 && freq <= 20_000) {
+        win.lastFreq = freq;
+        win.lastDuty = duty;
+        return { active: true, freq, duty };
+    }
+    return { active: false, freq: 0, duty: 0 };
 }
 
 /** Frequency implied by the window totals (0 while empty/silent). */

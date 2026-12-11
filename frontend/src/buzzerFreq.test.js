@@ -110,3 +110,89 @@ describe("buzzerFreq window", () => {
         expect(res.freq).toBe(0);
     });
 });
+
+// ---------------------------------------------------------------------------
+// Edge-timestamp path (engine reports first/last edge per frame)
+// ---------------------------------------------------------------------------
+
+/** Slice a wave (list of absolute edge times, ns) into live frames. */
+function edgeFrames(edges, frameCycles, totalNs, startNs = 0) {
+    const frameNs = frameCycles * CLK;
+    const out = [];
+    let i = 0;
+    for (let start = startNs; start < totalNs; start += frameNs) {
+        const end = start + frameNs;
+        const inFrame = [];
+        while (i < edges.length && edges[i] < end) {
+            if (edges[i] >= start) inFrame.push(edges[i]);
+            i += 1;
+        }
+        const bz = { toggles: inFrame.length, edges: inFrame.length, activeCycles: frameCycles / 2 };
+        if (inFrame.length) {
+            bz.firstAgoNs = end - inFrame[0];
+            bz.lastAgoNs = end - inFrame[inFrame.length - 1];
+        }
+        out.push({ bz, end });
+    }
+    return out;
+}
+
+function squareEdges(freqHz, fromNs, toNs, duty = 0.5) {
+    const period = 1e9 / freqHz;
+    const edges = [];
+    for (let t = fromNs; t < toNs; t += period) {
+        edges.push(Math.round(t), Math.round(t + period * duty));
+    }
+    return edges.filter((t) => t < toNs);
+}
+
+describe("buzzerFreq edge-timestamp path", () => {
+    it("is exact on short frames across the audible range", () => {
+        for (const hz of [100, 440, 1000, 1600, 5000]) {
+            for (const frameCycles of [2_000, 16_000, 120_000]) {
+                const win = createBuzzerFreqWindow();
+                const edges = squareEdges(hz, 1000, 60e6);
+                let res = null;
+                for (const f of edgeFrames(edges, frameCycles, 60e6)) {
+                    res = stepLiveBuzzer(win, f.bz, frameCycles, CLK, f.end);
+                }
+                expect(res.active).toBe(true);
+                expect(Math.abs(res.freq - hz)).toBeLessThanOrEqual(hz * 0.005);
+            }
+        }
+    });
+
+    it("starts at the right pitch after a long silence (no low growl)", () => {
+        const win = createBuzzerFreqWindow();
+        // 20 ms of silence, then a 1 kHz tone starts.
+        const edges = squareEdges(1000, 20e6, 40e6);
+        for (const f of edgeFrames(edges, 4_000, 40e6)) {
+            const res = stepLiveBuzzer(win, f.bz, 4_000, CLK, f.end);
+            if (res.active) expect(Math.abs(res.freq - 1000)).toBeLessThanOrEqual(10);
+        }
+    });
+
+    it("ignores asymmetric duty (25 %) and follows a tone switch immediately", () => {
+        const win = createBuzzerFreqWindow();
+        const edges = [...squareEdges(800, 0, 30e6, 0.25), ...squareEdges(1600, 30e6, 60e6, 0.25)];
+        const frames = edgeFrames(edges, 8_000, 60e6);
+        let res = null;
+        for (const f of frames) {
+            res = stepLiveBuzzer(win, f.bz, 8_000, CLK, f.end);
+            if (f.end > 4e6 && f.end < 30e6) expect(Math.abs(res.freq - 800)).toBeLessThanOrEqual(8);
+            if (f.end > 33e6) expect(Math.abs(res.freq - 1600)).toBeLessThanOrEqual(16);
+        }
+        expect(res.active).toBe(true);
+    });
+
+    it("cuts off cleanly once the edges stop", () => {
+        const win = createBuzzerFreqWindow();
+        const edges = squareEdges(500, 0, 10e6);
+        let res = null;
+        for (const f of edgeFrames(edges, 16_000, 20e6)) {
+            res = stepLiveBuzzer(win, f.bz, 16_000, CLK, f.end);
+        }
+        expect(res.active).toBe(false);
+        expect(res.freq).toBe(0);
+    });
+});

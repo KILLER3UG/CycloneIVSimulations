@@ -43,6 +43,9 @@ work-obj*.cf
 # ZCode local state
 .zcode/
 
+# Cargo workspace build output (Rust migration)
+/target/
+
 # Desktop packaging & Tauri build outputs
 packaging/build/
 packaging/dist/

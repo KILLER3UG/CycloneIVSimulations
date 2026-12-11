@@ -614,7 +614,8 @@ def test_generic_vector_range_parses_and_runs_live(ghdl_exe):
     )
     ent = VHDLParser().parse(vhdl).entities[0]
     d_port = next(p for p in ent.ports if p.name == "d")
-    assert d_port.left is None and d_port.right is None
+    # Resolved from the generic default (never the false `1 downto 0`).
+    assert (d_port.left, d_port.right, d_port.width) == (7, 0, 8)
     ctrl, _ = build_live_controller(
         ghdl_exe, ent, [("gen_reg.vhd", vhdl)], map_board(ent), BOARD, "clk", 20.0, None, 0, True,
     )

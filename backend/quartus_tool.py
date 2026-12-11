@@ -529,7 +529,7 @@ class QuartusCompileRunner:
                 return self._finish(False, False, started, counts, errors, warnings)
 
             stage_t0 = time.monotonic()
-            self._emit_stage({"stage": st_id, "index": st_idx, "state": "run", "pct": st["pctStart"], "label": st["label"]})
+            self._emit_stage({"stage": st_id, "index": st_idx, "state": "run", "pct": st["pctStart"], "stagePct": 0, "label": st["label"]})
             argv = self._stage_args(st_id, exe_path)
 
             creationflags = _no_window_flags()
@@ -568,6 +568,7 @@ class QuartusCompileRunner:
                         "index": st_idx,
                         "state": "run",
                         "pct": round(overall),
+                        "stagePct": local_pct,
                         "label": st["label"],
                     })
                     continue

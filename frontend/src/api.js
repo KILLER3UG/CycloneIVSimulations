@@ -241,6 +241,15 @@ export class ApiClient {
         return this._fetch(`/api/workspace/files?dir=${encodeURIComponent(String(dir || ""))}`);
     }
 
+    /** POST /api/pins/auto-assign → smart pin assignment (+ .qsf write when dir given). */
+    pinsAutoAssign(payload) {
+        return this._fetch("/api/pins/auto-assign", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload || {}),
+        });
+    }
+
     workspaceOpen(dir) {
         return this._fetch("/api/workspace/open", {
             method: "POST",
@@ -358,6 +367,7 @@ export class SimSession {
     liveStart(params = {}) { this.send({ type: "live_start", ...(params || {}) }); }
     liveInput(params = {}) { this.send({ type: "live_input", ...(params || {}) }); }
     livePace(pace) { this.send({ type: "live_pace", pace }); }
+    liveSuspend(suspended) { this.send({ type: "live_suspend", suspended: !!suspended }); }
     liveStep(cycles = 1) { this.send({ type: "live_step", cycles }); }
     liveStop() { this.send({ type: "live_stop" }); }
 
@@ -368,6 +378,8 @@ export class SimSession {
     // -- disk workspace file watcher over /ws -------------------------------
     workspaceWatch(dir, lastVersion = "") { this.send({ type: "workspace_watch", dir, lastVersion }); }
     workspaceAck(version) { this.send({ type: "workspace_ack", version }); }
+    /** Tell the backend which top-level entity the user is working on (terminal agents default to it). */
+    workspaceTop(dir, top) { this.send({ type: "workspace_top", dir, top }); }
 
     close() {
         this.closedByUser = true;

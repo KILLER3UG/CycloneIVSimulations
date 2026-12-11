@@ -65,6 +65,8 @@ from .quartus_tool import (
 from .session import SimSession
 from .settings import get_settings_with_status, load_settings, save_settings, validate_quartus_path
 from .workspace import delete_workspace_file, scan_workspace, workspace_fingerprint, write_workspace_files
+from .agent_bridge import active_top_for, ensure_agent_guide, remember_active_top
+from .pin_assigner import apply_to_qsf, auto_assign, board_pin_table, format_report, read_qsf_assignments
 from .simulator import SimulationRequest, Simulator
 from .testbench_gen import detect_clock, detect_reset
 from .vhdl_parser import VHDLParser
@@ -488,6 +490,57 @@ def workspace_open_endpoint(payload: Dict[str, Any] = Body(...)) -> JSONResponse
         return _error_response(str(exc), 400)
 
 
+@app.post("/api/pins/auto-assign")
+def pins_auto_assign_endpoint(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    """Smart pin assignment for the UI and for terminal agents.
+
+    Body: ``{files?: [{name, content}], dir?: str, top?: str, write?: bool,
+    onlyMissing?: bool, existing?: {node: pin}}``.  With ``dir`` (and no
+    ``files``) the sources are read from that folder and, unless
+    ``write`` is false, the result is merged into the project ``.qsf``.
+    """
+    raw_dir = str(payload.get("dir") or "").strip()
+    files = payload.get("files") or []
+    top = str(payload.get("top") or "").strip() or None
+    sources = [(str(f.get("name") or ""), str(f.get("content") or "")) for f in files if isinstance(f, dict)]
+    project: Optional[Path] = None
+    if raw_dir:
+        project = Path(raw_dir).expanduser().resolve()
+        if not project.is_dir():
+            return _error_response(f"Directory does not exist: {raw_dir}", 400)
+    if not sources and project is not None:
+        try:
+            snap = scan_workspace(project)
+        except (OSError, ValueError) as exc:
+            return _error_response(f"Cannot read project folder: {exc}", 400)
+        sources = [(f["name"], f.get("content") or "") for f in snap.get("files", [])]
+    if not sources:
+        return _error_response("Provide 'files' or a project 'dir' with VHDL/Verilog sources", 400)
+    if top is None and project is not None:
+        top = active_top_for(project)  # what the user has open in the app
+    existing = {str(k): str(v) for k, v in (payload.get("existing") or {}).items() if v}
+    result = auto_assign(sources, BOARD, top=top)
+    if result.get("ok") and payload.get("onlyMissing"):
+        if project is not None and not existing:
+            existing = read_qsf_assignments(project, result["top"])
+        result = auto_assign(sources, BOARD, top=result["top"], existing=existing)
+    if not result.get("ok"):
+        return _error_response(result.get("error") or "Pin assignment failed", 422)
+    write = payload.get("write")
+    if write is None:
+        write = project is not None and not files
+    if write and project is not None and result["assignments"]:
+        qsf = apply_to_qsf(project, result["top"], result["assignments"])
+        result["qsf"] = str(qsf)
+    result["report"] = format_report(result)
+    return JSONResponse(status_code=200, content=result)
+
+
+@app.get("/api/pins/table")
+def pins_table_endpoint() -> JSONResponse:
+    return JSONResponse(status_code=200, content={"board": BOARD.get("name"), "pins": board_pin_table(BOARD)})
+
+
 @app.post("/api/workspace/write")
 def workspace_write_endpoint(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
     raw = str(payload.get("dir") or "").strip()
@@ -724,6 +777,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     async def handle_workspace(kind: str, message: dict) -> None:
         nonlocal watch_dir, watch_version, watch_task
+        if kind == "workspace_top":
+            remember_active_top(str(message.get("dir") or ""), str(message.get("top") or ""))
+            return
         if kind == "workspace_ack":
             ver = str(message.get("version") or "")
             if ver:
@@ -752,6 +808,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 except Exception:
                     pass
                 watch_task = asyncio.create_task(_workspace_watch_loop(watch_dir))
+                # Terminal agents (Claude Code, Codex, ...) read AGENTS.md /
+                # CLAUDE.md from the project folder: tell them how to
+                # assign pins on this board.
+                await asyncio.to_thread(ensure_agent_guide, watch_dir, BOARD)
             return
 
     # Live interactive co-simulation (persistent GHDL stepping).
@@ -803,18 +863,29 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     async def _live_pace_loop() -> None:
         steps = 0
+        # Frame sequence that must arrive before the next paced step.  Frames
+        # from reset pulses / key-press steps also bump frame_seq, so counting
+        # paced steps against frame_seq let a SECOND step slip into flight;
+        # the frame-size tuner then mis-measured and shrank frames to the
+        # 2k-cycle floor (~150 tiny frames/s of pure overhead in GHDL, Python,
+        # the WebSocket and the UI).  Exactly one paced step in flight.
+        wait_seq = -1
         try:
             while live is not None and live_session is not None and live_session.alive:
                 live_wake.clear()
                 is_max = live.pace == "max"
                 tick_s = 0.016 if is_max else (1.0 / 30.0)
-                if live.pace != "single" and not live.combinational:
+                if live.pace != "single" and not live.combinational and not live.suspended:
                     # Flow control: wait for the previous step's frame before
                     # queueing the next T command.  Event-driven wakeups fire
                     # immediately when a frame completes or a user clicks a key.
-                    if live.frame_seq >= steps:
+                    if live.frame_seq > wait_seq:
                         cycles = live.cycles_for_tick(tick_s)
                         if cycles > 0:
+                            # Commands are processed in order, so the frame
+                            # of THIS step is the newest one once every frame
+                            # already requested (inputs/reset) has arrived.
+                            wait_seq = live.frame_seq + live.session.pending_frames()
                             live.session.step(cycles)
                             steps += 1
                             if os.environ.get("CYCLESIM_LIVE_DEBUG") and steps % 100 == 0:
@@ -945,6 +1016,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                                      bounce_ms=bounce_ms)
             live_wake.set()
             return
+        if kind == "live_suspend":
+            # UI hidden/minimized: stop stepping (GHDL idles in readline at
+            # ~0 % CPU); resume exactly where it left off when visible.
+            if live is not None:
+                live.suspended = bool(message.get("suspended", True))
+                live_wake.set()
+            return
         if kind == "live_pace":
             if live is None:
                 await websocket.send_json({"type": "live_error", "message": "live_start first"})
@@ -1050,12 +1128,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     await websocket.send_json({"type": "pong"})
                 elif kind in ("sim_start", "sim_pause", "sim_resume", "sim_step", "sim_stop", "sim_reset"):
                     await handle_sim(kind, message)
-                elif kind in ("live_start", "live_input", "live_pace", "live_step", "live_stop",
+                elif kind in ("live_start", "live_input", "live_pace", "live_suspend", "live_step", "live_stop",
                               "live_uart_tx", "live_ps2", "live_ir", "live_temp"):
                     await handle_live(kind, message)
                 elif kind in ("quartus_compile", "quartus_stop"):
                     await handle_quartus(kind, message)
-                elif kind in ("workspace_watch", "workspace_ack"):
+                elif kind in ("workspace_watch", "workspace_ack", "workspace_top"):
                     await handle_workspace(kind, message)
                 else:
                     await websocket.send_json(

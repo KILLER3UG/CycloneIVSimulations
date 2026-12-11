@@ -1,0 +1,9 @@
+# Keep Cargo build output in the historical src-tauri/target location.
+#
+# The Rust workspace now lives at the repository root (src-tauri +
+# crates/cyclone-core + crates/cyclone-server), and Cargo would otherwise move
+# every artifact to <root>/target. The Tauri CLI, the NSIS bundle path and
+# .github/workflows/release.yml all expect src-tauri/target, so pin it here to
+# keep the existing packaging flow working unchanged.
+[build]
+target-dir = "src-tauri/target"

@@ -15,6 +15,7 @@ VHDL subset produced by Quartus and by hand-written RTL.
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional, Tuple
@@ -204,8 +205,8 @@ class Design:
 # ---------------------------------------------------------------------------
 
 _DIRECTIONS = {"in", "out", "inout", "buffer", "linkage"}
-_VECTOR_TYPES = {"std_logic_vector", "unsigned", "signed", "bit_vector"}
-_STD_TYPES = {"std_logic", "bit"}
+_VECTOR_TYPES = {"std_logic_vector", "std_ulogic_vector", "unsigned", "signed", "bit_vector"}
+_STD_TYPES = {"std_logic", "std_ulogic", "bit"}
 
 
 class VHDLParser:
@@ -341,6 +342,7 @@ class VHDLParser:
                 self._accept_kw("entity")
                 self._accept_ident_optional()
                 self._accept_op(";")
+                _resolve_generic_ranges(entity)
                 return entity
             if token.is_kw("generic"):
                 self._parse_interface_list(entity.generics, is_generic=True)
@@ -550,6 +552,74 @@ class VHDLParser:
         if left is None or right is None:
             return ""
         return f"{left} {'downto' if downto else 'to'} {right}"
+
+
+_CONST_EXPR_NODES = (
+    ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant,
+    ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Div, ast.Mod, ast.Pow,
+    ast.USub, ast.UAdd,
+)
+
+
+def _eval_generic_expr(text: str, values: dict) -> Optional[int]:
+    """Evaluate a locally-static integer expression like ``WIDTH - 1``."""
+    if text is None:
+        return None
+    expr = re.sub(r"(?<=\d)_(?=\d)", "", str(text))          # 25_000_000
+    expr = re.sub(r"(?i)\bmod\b", "%", expr)
+    expr = re.sub(r"\b[A-Za-z_]\w*\b",
+                  lambda m: str(values[m.group(0).lower()]) if m.group(0).lower() in values else m.group(0),
+                  expr)
+    expr = expr.replace("/", "//")                           # VHDL integer division
+    try:
+        tree = ast.parse(expr.strip(), mode="eval")
+    except SyntaxError:
+        return None
+    if not all(isinstance(node, _CONST_EXPR_NODES) for node in ast.walk(tree)):
+        return None
+    try:
+        value = eval(compile(tree, "<generic>", "eval"), {"__builtins__": {}}, {})  # noqa: S307
+        return int(value)
+    except Exception:
+        return None
+
+
+def _resolve_generic_ranges(entity: "Entity") -> None:
+    """Fill left/right/width of ports whose bounds use generic defaults.
+
+    ``seg : out std_logic_vector(NSEG-1 downto 0)`` with ``NSEG := 8`` gets
+    left=7, right=0, width=8 so the board mapper and the live wrapper bind
+    all eight bits instead of treating the port as a 1-bit scalar.
+    ``type_text`` is left untouched (it still names the generic).
+    """
+    values: dict = {}
+    for gen in entity.generics or []:
+        if gen.default is None:
+            continue
+        val = _eval_generic_expr(gen.default, values)
+        if val is not None:
+            values[gen.name.lower()] = val
+    if not values:
+        return
+    for port in entity.ports:
+        if port.left is not None and port.right is not None:
+            continue
+        lower_type = (port.type_name or "").lower()
+        if lower_type not in _VECTOR_TYPES:
+            continue
+        match = re.search(r"\((.*)\)\s*$", port.type_text or "")
+        if not match:
+            continue
+        parts = re.split(r"\s+(downto|to)\s+", match.group(1), maxsplit=1, flags=re.IGNORECASE)
+        if len(parts) != 3:
+            continue
+        left = _eval_generic_expr(parts[0], values)
+        right = _eval_generic_expr(parts[2], values)
+        if left is None or right is None:
+            continue
+        port.left, port.right = left, right
+        port.downto = parts[1].lower() == "downto"
+        port.width = abs(left - right) + 1
 
 
 def _parse_range_text(text: str) -> Tuple[Optional[int], Optional[int], bool]:

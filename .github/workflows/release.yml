@@ -82,12 +82,8 @@ jobs:
           npm run build
           Pop-Location
 
-      - name: Build frozen backend + GHDL sidecar
-        shell: pwsh
-        run: |
-          python packaging/build_sidecar.py
-          .\src-tauri\sidecar\cyclone-backend\cyclone-backend.exe doctor
-
+      # The Tauri app now hosts the native Rust `cyclone-server` in-process;
+      # the frozen Python sidecar is no longer bundled or built here.
       - name: Build Tauri Windows installer
         run: npx tauri build
         env:
