@@ -11,7 +11,7 @@ import { registerLanguages, languageForFile } from "./grammars.js";
 import { dialog, toast } from "./toast.js";
 import { parseEntitiesWithPorts } from "../pinPlanner.js";
 import { extractLineTask } from "../agentLine.js";
-import { applyMinimalEdit, createAgentLineUi, toModelEol } from "./agentLineUi.js";
+import { applyMinimalEdit, createAgentLineFade, toModelEol } from "./agentLineUi.js";
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 registerLanguages(monaco);
@@ -156,8 +156,6 @@ export function createEditorPanel(root, h) {
         find: { addExtraSpaceOnTop: true, autoFindInSelection: "never" },
         lineNumbers: "on",
         lineNumbersMinChars: 3,
-        // Margin for the ✦ "send this -- line to the terminal agent" glyph.
-        glyphMargin: true,
     });
     // Status-bar cursor mirror (Ln X, Col Y).
     if (typeof editor.onDidChangeCursorPosition === "function") {
@@ -198,15 +196,12 @@ export function createEditorPanel(root, h) {
         h.onActiveFileChanged?.(nextName);
     }
 
-    // -- "---" line -> terminal agent (see agentLine.js / agentLineUi.js) ------
+    // -- quiet "---" line -> headless agent (see agentLine.js / agentLineUi.js) --
     // Only comments that START with "---" are requests; ordinary "--"
     // comments never are. Nothing is sent while typing: a "---" line goes to
-    // the agent only on Ctrl+Alt+Enter, the ✦ glyph, or the context menu.
-    const agentUi = createAgentLineUi(editor, monaco, {
-        onSend: (line) => sendLineToAgent(line),
-        onShowTerminal: () => h.onShowTerminal?.(),
-        notify: (message, kind = "info") => toast(message, { kind }),
-    });
+    // the agent only on Ctrl+Alt+Enter or the context menu. Request text is
+    // faded except on the cursor line.
+    createAgentLineFade(editor, monaco);
 
     function sendLineToAgent(lineNumber) {
         const model = editor.getModel();
@@ -224,7 +219,7 @@ export function createEditorPanel(root, h) {
 
     editor.addAction({
         id: "cyclone.agentLine.send",
-        label: 'Send "---" Line to Terminal Agent',
+        label: 'Send "---" Line to Agent',
         keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.Enter],
         contextMenuGroupId: "navigation",
         contextMenuOrder: 0.5,
@@ -232,7 +227,7 @@ export function createEditorPanel(root, h) {
     });
     editor.addAction({
         id: "cyclone.agentLine.configure",
-        label: "Set Terminal Agent Command...",
+        label: "Set Agent Command...",
         contextMenuGroupId: "navigation",
         contextMenuOrder: 0.6,
         run: () => { h.onConfigureAgent?.(); },
@@ -1076,9 +1071,7 @@ export function createEditorPanel(root, h) {
                         // Touch only the changed characters, as one undo step:
                         // Ctrl+Z reverts an agent's / external editor's change
                         // exactly, and the caret outside the change stays put.
-                        const before = model.getValue();
                         applyMinimalEdit(model, monaco, nextContent);
-                        agentUi.recordEdit(f.name, before, model.getValue());
                     }
                     changed.push(f.name);
                 }
@@ -1142,13 +1135,7 @@ export function createEditorPanel(root, h) {
     return {
         root, editor,
         setFiles, applyExternalFiles, selectFile, openFile,
-        agentLine: {
-            send: sendLineToAgent,
-            addTask: (t) => agentUi.addTask(t),
-            setState: (id, state, extra) => agentUi.setState(id, state, extra),
-            dismiss: (id) => agentUi.dismiss(id),
-            hasTask: (id) => agentUi.hasTask(id),
-        },
+        agentLine: { send: sendLineToAgent },
         layout: layoutEditor,
         addNewSourceFile, deleteFileAt,
         getFiles: snapshotFiles,

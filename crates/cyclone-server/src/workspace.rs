@@ -17,7 +17,7 @@ pub const IGNORED_DIRS: &[&str] = &[
 ];
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
-fn resolve_root(dir: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_root(dir: &str) -> Result<PathBuf, String> {
     let raw = dir.trim();
     if raw.is_empty() {
         return Err("Workspace directory path is required".into());
@@ -66,7 +66,7 @@ pub fn safe_rel_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-fn collect_sources(root: &Path, max_depth: usize) -> Vec<(String, PathBuf)> {
+pub(crate) fn collect_sources(root: &Path, max_depth: usize) -> Vec<(String, PathBuf)> {
     fn walk(root: &Path, current: &Path, depth: usize, max_depth: usize, found: &mut Vec<(String, PathBuf)>) {
         if depth > max_depth {
             return;

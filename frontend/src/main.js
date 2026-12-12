@@ -25,7 +25,7 @@ import { resolveCurrentVersion, runUpdateFlow, updatesSupported } from "./update
 import { buildVcd } from "./vcdExport.js";
 import { createTerminalController } from "./ui/terminal.js";
 import { resolveFileDir } from "./ui/terminalPath.js";
-import { buildAgentPrompt, newTaskId } from "./agentLine.js";
+import { buildQuietPrompt, lineDelta, normEol, oneLine } from "./agentLine.js";
 import { evaluateBoardPinGate, pinPlanHasAssignments } from "./pinPlanGate.js";
 import { createMenuBar } from "./ui/menuBar.js";
 import { createLeftDock, TASKS } from "./ui/leftDock.js";
@@ -835,9 +835,8 @@ function initComponents() {
         onFilesUploaded: () => scheduleWorkspaceSync(50),
         onRequestOpen: () => void openFilesWithExplorer(),
         onRun: () => compileAndProgram(),
-        onAgentLine: (req) => { void sendLineToTerminalAgent(req); },
+        onAgentLine: (req) => { void runQuietAgent(req); },
         onConfigureAgent: () => configureAgentCommand(),
-        onShowTerminal: () => showTerminalPanel(),
         onDevice: selectDevice,
         onCollapsed: () => resizeBoardSoon(),
         onResized: () => resizeBoardSoon(),
@@ -1599,6 +1598,7 @@ async function loadBoards() {
 }
 
 async function selectBoard(id) {
+    pinTableCache = null; // the "---" agent prompt carries this board's pins
     try {
         const data = await apiPost("selectBoard", "/api/boards/select", { board: id }, [id]);
         if (data && data.ok === false) throw new Error(data.message || "select failed");
@@ -2411,24 +2411,14 @@ function exportVcd() {
     log(`Exported waveform.vcd (${cycles.length} cycles)`, "ok");
 }
 
-// ------------------------------------------- "---" line -> terminal agent ---
-// The editor sends a "---" request line (Ctrl+Alt+Enter / ✦ glyph) to the CLI
-// agent in the app terminal. The agent edits the file on disk (the workspace
-// watcher brings the edit into the editor as an undoable change) and writes
-// its answer to <project>/.cyclone-agent/answer-<id>.md, polled here.
+// --------------------------------------------- quiet "---" line -> agent ---
+// Ctrl+Alt+Enter on a "---" request line runs the CLI agent headless, silently,
+// in a private copy of the project (POST /api/agent-line/run). When it is done
+// the editor asks "Apply these changes?"; only OK writes them to the project.
 const AGENT_CMD_KEY = "cyclone.agentCommand";
-const AGENT_POLL_MS = 1500;
-const AGENT_TIMEOUT_MS = 30 * 60 * 1000;
-const agentPolls = new Map(); // task id -> timer
 
 function agentCommand() {
     try { return (localStorage.getItem(AGENT_CMD_KEY) || "").trim() || "claude"; } catch { return "claude"; }
-}
-
-function showTerminalPanel() {
-    $("bottom")?.classList.remove("collapsed");
-    bottom?.showTab?.("terminal");
-    setTimeout(() => terminal?.fit?.(), 40);
 }
 
 function joinProjectPath(dir, name) {
@@ -2445,69 +2435,105 @@ async function saveWorkspaceNow() {
     return false;
 }
 
-async function sendLineToTerminalAgent({ file, line, model, task, code }) {
+async function runQuietAgent({ file, line, task, code }) {
     if (!S.workspaceDir) {
-        toast("Open a project folder first (File > Open Folder): the agent edits the file on disk.", { kind: "warn" });
+        toast("Open a project folder first (File > Open Folder): the agent works on the project files.", { kind: "warn" });
         return;
     }
-    if (!terminal?.sendAgentPrompt) {
-        toast("The terminal is not available, so there is no agent to ask.", { kind: "error" });
-        return;
-    }
-    // The agent reads the file from disk: unsaved editor text must be there first.
+    // The agent works on a copy of the files on disk: unsaved editor text must be there first.
     if (!(await saveWorkspaceNow())) {
         toast(`Could not save ${file} to ${S.workspaceDir}; not sent to the agent.`, { kind: "error" });
         return;
     }
-    const id = newTaskId();
-    let prep;
-    try { prep = await api.agentLineStart(S.workspaceDir, id); } catch (err) { prep = { data: { message: err?.message } }; }
-    if (!prep?.httpOk || !prep?.data?.ok) {
-        toast(`Agent request not started: ${prep?.data?.message || "backend offline"}`, { kind: "error" });
+    const lineText = editor?.editor?.getModel?.()?.getLineContent?.(line) || "";
+    const request = lineText.slice(Math.max(0, lineText.indexOf("---"))).trim();
+    const topEntity = editor?.getTopContext?.()?.topEntity || "";
+    // The agent runs in a private copy of the project, so paths are relative.
+    const prompt = buildQuietPrompt({ task, code, file, line, topEntity, ...(await boardPinTable()) });
+    const dir = S.workspaceDir;
+    let res;
+    try {
+        res = await api.agentLineRun({ dir, file, prompt, request, agent: agentCommand() });
+    } catch (err) {
+        res = { data: { ok: false, output: err?.message || "backend offline" } };
+    }
+    const out = res?.data || {};
+    if (!res?.httpOk || !out.ok) {
+        const why = oneLine(out.output || out.message || "unknown error", 300);
+        log(`Agent failed on ${file}:${line}: ${why}`, "error");
+        toast(`Agent failed on ${file}:${line}: ${why}`, { kind: "error" });
         return;
     }
-    const prompt = buildAgentPrompt({
-        task, code, file, line,
-        absPath: joinProjectPath(S.workspaceDir, file),
-        answerPath: prep.data.answerPath,
-        topEntity: editor?.getTopContext?.()?.topEntity || "",
-    });
-    editor.agentLine.addTask({ id, file, model, line, task });
-    showTerminalPanel();
-    const cmd = agentCommand();
-    const sent = await terminal.sendAgentPrompt(prompt, { agentCommand: cmd });
-    if (!sent?.ok) {
-        editor.agentLine.setState(id, "error", { note: `Not sent: ${sent?.reason || "terminal error"}` });
+    const changes = Array.isArray(out.changes) ? out.changes : [];
+    if (!changes.length) {
+        toast(`The agent made no changes for ${file}:${line}.`, { kind: "info" });
         return;
     }
-    const how = sent.mode === "launched"
-        ? `Started '${cmd}' in the terminal with this request - approve its file edits there if it asks.`
-        : "Typed into the agent running in the terminal - waiting for its answer...";
-    editor.agentLine.setState(id, "pending", { note: how });
-    log(`${file}:${line} sent to the terminal agent (${sent.mode})`, "info");
-    pollAgentAnswer(id, S.workspaceDir, file, line);
+    confirmAgentChanges({ dir, file, line, task, topEntity, changes });
 }
 
-function pollAgentAnswer(id, dir, file, line) {
-    const started = Date.now();
-    const tick = async () => {
-        agentPolls.delete(id);
-        if (!editor?.agentLine?.hasTask(id)) return; // dismissed
-        if (Date.now() - started > AGENT_TIMEOUT_MS) {
-            editor.agentLine.setState(id, "error", { note: "No answer file after 30 minutes - check the agent in the terminal." });
-            return;
+/** "Apply these changes?" - nothing is written until the user presses OK. */
+function confirmAgentChanges({ dir, file, line, task, topEntity, changes }) {
+    const current = new Map((editor?.getFiles?.() || []).map((f) => [f.name, f.content]));
+    const body = document.createElement("div");
+    body.className = "agent-apply";
+    const head = document.createElement("div");
+    head.className = "agent-apply-task";
+    head.textContent = `${file}:${line} — ${oneLine(task, 160)}`;
+    body.appendChild(head);
+    const list = document.createElement("ul");
+    list.className = "agent-apply-list";
+    for (const c of changes) {
+        const li = document.createElement("li");
+        const { added, removed } = lineDelta(c.before ?? "", c.after ?? "");
+        const edited = current.has(c.name) && c.before != null
+            && normEol(current.get(c.name)) !== normEol(c.before);
+        li.textContent = `${c.name}  ${c.before == null ? "(new file)" : `+${added} −${removed}`}`
+            + (edited ? "  — you edited this file meanwhile; OK replaces your edits" : "");
+        list.appendChild(li);
+    }
+    body.appendChild(list);
+    dialog({
+        title: "Apply these changes?",
+        body,
+        actions: [
+            { label: "Cancel", onClick: () => log(`Agent changes for ${file}:${line} discarded`, "info") },
+            {
+                label: "OK", kind: "primary", onClick: () => {
+                    void applyAgentChanges({ dir, file, line, topEntity, changes });
+                },
+            },
+        ],
+    });
+}
+
+async function applyAgentChanges({ dir, file, line, topEntity, changes }) {
+    try {
+        const res = await api.workspaceWrite(dir, changes.map((c) => ({ name: c.name, content: c.after })));
+        if (!res?.httpOk) throw new Error(res?.data?.message || "write failed");
+    } catch (err) {
+        toast(`Could not apply the agent's changes: ${err?.message || err}`, { kind: "error" });
+        return;
+    }
+    // Then make sure every port has a pin (keeps the agent's/user's pins,
+    // fills the rest). The workspace watcher brings the files into the editor
+    // as one undo step each, and the .qsf into the Pin Planner and 3D board.
+    try {
+        await api.pinsAutoAssign({ dir, write: true, onlyMissing: true, ...(topEntity ? { top: topEntity } : {}) });
+    } catch { /* pins stay as the agent left them */ }
+    log(`Applied agent changes for ${file}:${line}: ${changes.map((c) => c.name).join(", ")}`, "ok");
+}
+
+let pinTableCache = null;
+async function boardPinTable() {
+    if (pinTableCache) return pinTableCache;
+    try {
+        const res = await api.pinsTable();
+        if (res?.httpOk && Array.isArray(res.data?.pins)) {
+            pinTableCache = { pins: res.data.pins, boardName: String(res.data.board || "") };
         }
-        try {
-            const res = await api.agentLineAnswer(dir, id);
-            if (res?.httpOk && res?.data?.ready) {
-                editor.agentLine.setState(id, "answered", { answer: res.data.answer });
-                log(`Agent answered ${file}:${line}`, "ok");
-                return;
-            }
-        } catch { /* backend busy: keep polling */ }
-        agentPolls.set(id, setTimeout(tick, AGENT_POLL_MS));
-    };
-    agentPolls.set(id, setTimeout(tick, AGENT_POLL_MS));
+    } catch { /* prompt goes without the table */ }
+    return pinTableCache || { pins: [], boardName: "" };
 }
 
 function configureAgentCommand() {
@@ -2515,17 +2541,17 @@ function configureAgentCommand() {
     body.className = "q-settings-form";
     body.innerHTML = `
         <div class="q-set-group">
-            <label class="q-set-label" for="agent-cmd-input">Terminal agent command</label>
+            <label class="q-set-label" for="agent-cmd-input">Agent command</label>
             <input type="text" id="agent-cmd-input" class="q-set-input" spellcheck="false">
-            <div class="q-set-hint">Used to start the agent when the terminal is at a plain shell prompt
-                (e.g. <code>claude</code>, <code>codex</code>, <code>gemini</code>). If an agent is already
-                running in the terminal, "---" requests are typed into it instead.</div>
+            <div class="q-set-hint">The CLI agent that answers "---" lines, run in the background in the
+                project folder (<code>claude</code>, <code>codex</code> or <code>gemini</code>; it must be
+                installed and signed in). It may edit files in the project folder.</div>
         </div>
     `;
     const inp = body.querySelector("#agent-cmd-input");
     inp.value = agentCommand();
     const close = dialog({
-        title: "Terminal Agent",
+        title: "Agent",
         body,
         actions: [
             { label: "Cancel" },
@@ -2533,7 +2559,7 @@ function configureAgentCommand() {
                 label: "Save", kind: "primary", onClick: () => {
                     const v = String(inp.value || "").trim();
                     try { localStorage.setItem(AGENT_CMD_KEY, v || "claude"); } catch { /* private mode */ }
-                    log(`Terminal agent command set to '${v || "claude"}'`, "ok");
+                    log(`Agent command set to '${v || "claude"}'`, "ok");
                     close();
                     return false;
                 },

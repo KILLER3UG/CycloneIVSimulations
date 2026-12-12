@@ -241,6 +241,11 @@ export class ApiClient {
         return this._fetch(`/api/workspace/files?dir=${encodeURIComponent(String(dir || ""))}`);
     }
 
+    /** GET /api/pins/table → the active board's pins ({role, label, pin}). */
+    pinsTable() {
+        return this._fetch("/api/pins/table");
+    }
+
     /** POST /api/pins/auto-assign → smart pin assignment (+ .qsf write when dir given). */
     pinsAutoAssign(payload) {
         return this._fetch("/api/pins/auto-assign", {
@@ -282,17 +287,13 @@ export class ApiClient {
         });
     }
 
-    // -- "---" line -> terminal agent: answer file round trip ---------------
-    agentLineStart(dir, id) {
-        return this._fetch("/api/agent-line/start", {
+    // -- quiet "---" line -> headless agent (resolves when the agent exits) --
+    agentLineRun({ dir, file, prompt, request = "", agent = "claude" }) {
+        return this._fetch("/api/agent-line/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dir: String(dir || ""), id: String(id || "") }),
+            body: JSON.stringify({ dir: String(dir || ""), file, prompt, request, agent }),
         });
-    }
-
-    agentLineAnswer(dir, id) {
-        return this._fetch(`/api/agent-line/answer?dir=${encodeURIComponent(String(dir || ""))}&id=${encodeURIComponent(String(id || ""))}`);
     }
 }
 

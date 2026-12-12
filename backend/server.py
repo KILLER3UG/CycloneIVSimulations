@@ -65,8 +65,7 @@ from .quartus_tool import (
 from .session import SimSession
 from .settings import get_settings_with_status, load_settings, save_settings, validate_quartus_path
 from .workspace import delete_workspace_file, scan_workspace, workspace_fingerprint, write_workspace_files
-from .agent_bridge import (active_top_for, ensure_agent_guide, prepare_line_task,
-                           read_line_answer, remember_active_top)
+from .agent_bridge import active_top_for, ensure_agent_guide, remember_active_top, run_line_agent
 from .pin_assigner import apply_to_qsf, auto_assign, board_pin_table, format_report, read_qsf_assignments
 from .simulator import SimulationRequest, Simulator
 from .testbench_gen import detect_clock, detect_reset
@@ -554,27 +553,24 @@ def workspace_write_endpoint(payload: Dict[str, Any] = Body(...)) -> JSONRespons
         return _error_response(f"Failed writing workspace files: {exc}", 500)
 
 
-@app.post("/api/agent-line/start")
-def agent_line_start_endpoint(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
-    """Prepare a "--" line task: ``{dir, id}`` -> ``{ok, answerPath}``."""
+@app.post("/api/agent-line/run")
+def agent_line_run_endpoint(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    """Run the CLI agent headless on one "---" line: ``{dir, file, prompt, request, agent}``.
+
+    Blocks until the agent exits (sync endpoint, so it runs in the threadpool);
+    the agent's file edits reach the editor through the workspace watcher.
+    """
     try:
-        out = prepare_line_task(str(payload.get("dir") or ""), str(payload.get("id") or ""))
-        return JSONResponse(status_code=200, content={"ok": True, **out})
+        out = run_line_agent(
+            str(payload.get("dir") or ""), str(payload.get("file") or ""),
+            str(payload.get("prompt") or ""), str(payload.get("request") or ""),
+            str(payload.get("agent") or "claude"),
+        )
+        return JSONResponse(status_code=200, content=out)
     except ValueError as exc:
         return _error_response(str(exc), 400)
     except OSError as exc:
-        return _error_response(f"Cannot prepare agent answer folder: {exc}", 500)
-
-
-@app.get("/api/agent-line/answer")
-def agent_line_answer_endpoint(dir: str = "", id: str = "") -> JSONResponse:
-    """Poll a "--" line task's answer file: ``{ok, ready, answer, mtime}``."""
-    try:
-        return JSONResponse(status_code=200, content={"ok": True, **read_line_answer(dir, id)})
-    except ValueError as exc:
-        return _error_response(str(exc), 400)
-    except OSError as exc:
-        return _error_response(f"Cannot read agent answer: {exc}", 500)
+        return _error_response(f"Cannot run the agent: {exc}", 500)
 
 
 @app.post("/api/workspace/delete")

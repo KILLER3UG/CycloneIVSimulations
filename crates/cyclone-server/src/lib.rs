@@ -1,5 +1,6 @@
 //! Axum surface exposing `cyclone-core` with parity to the Python backend.
 
+pub mod agent_run;
 pub mod quartus;
 pub mod terminal;
 pub mod workspace;
@@ -236,6 +237,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/workspace/open-files", post(workspace_open_files))
         .route("/api/workspace/write", post(workspace_write))
         .route("/api/workspace/delete", post(workspace_delete))
+        .route("/api/agent-line/run", post(agent_line_run))
         .route("/api/qsf/validate", post(qsf_validate))
         .route("/api/elaborate", post(elaborate_endpoint))
         .route("/api/simulate", get(simulate_options).post(simulate_endpoint))
@@ -638,6 +640,20 @@ async fn workspace_delete(Json(payload): Json<Value>) -> Response {
     let dir = payload.get("dir").and_then(Value::as_str).unwrap_or("");
     let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
     match workspace::delete_workspace_file(dir, name) {
+        Ok(value) => Json(value).into_response(),
+        Err(message) => error_response(StatusCode::BAD_REQUEST, message),
+    }
+}
+
+/// Quiet "---" line: run the agent headless and wait for it (see agent_run.rs).
+async fn agent_line_run(Json(payload): Json<Value>) -> Response {
+    let field = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    match agent_run::run_line_agent(
+        &field("dir"), &field("file"), &field("prompt"), &field("request"), &field("agent"),
+        agent_run::AGENT_RUN_TIMEOUT,
+    )
+    .await
+    {
         Ok(value) => Json(value).into_response(),
         Err(message) => error_response(StatusCode::BAD_REQUEST, message),
     }

@@ -177,55 +177,153 @@ def ensure_agent_guide(project_dir: str | Path, board: Optional[dict] = None) ->
         logger.debug("agent guide not written for %s", project_dir, exc_info=True)
         return False
 
-
 # ---------------------------------------------------------------------------
-# "--" line tasks: the editor sends one comment line to the terminal agent and
-# asks it to write its answer to a small Markdown file that the editor polls.
-# Agents' TUIs repaint the screen with cursor movement, so scraping the
-# terminal for the answer is unreliable; a file works with every agent.
+# Quiet "---" line tasks: the editor sends one "---" comment line and the
+# backend runs the CLI agent headless (``claude -p`` and friends) in the
+# project folder. The agent edits the file on disk; the workspace watcher
+# brings the edit into the editor. No terminal, no answer file, no polling:
+# the request returns when the agent process exits.
 # ---------------------------------------------------------------------------
 
-import re as _re
+import shutil
+import subprocess
 
-LINE_TASK_DIR = ".cyclone-agent"
-_TASK_ID_RE = _re.compile(r"^[A-Za-z0-9_-]{4,64}$")
-_MAX_ANSWER_BYTES = 64 * 1024
+AGENT_RUN_TIMEOUT_S = 10 * 60
+_MAX_OUTPUT_CHARS = 4000
 
 
-def _task_answer_path(project_dir: str | Path, task_id: str) -> Path:
+def agent_argv(agent_command: str, prompt: str) -> list[str]:
+    """Headless argv for a known agent CLI; unknown commands get the prompt as their only argument.
+
+    ``claude -p`` cannot ask for permission, so file edits must be pre-allowed
+    (``acceptEdits`` = edits only, no shell commands).
+    """
+    cmd = (agent_command or "claude").strip() or "claude"
+    exe = shutil.which(cmd) or cmd
+    name = Path(cmd).stem.lower()
+    if name == "claude":
+        return [exe, "-p", prompt, "--permission-mode", "acceptEdits"]
+    if name == "codex":
+        return [exe, "exec", "--full-auto", prompt]
+    if name == "gemini":
+        return [exe, "--approval-mode", "auto_edit", "-p", prompt]
+    return [exe, prompt]
+
+
+def strip_request_comment(text: str, request: str) -> Optional[str]:
+    """``text`` with the first line holding the ``---`` ``request`` comment cleaned up.
+
+    The comment is cut off (code before it is kept); a line that held only the
+    comment is removed. Returns None when the request is no longer in the file
+    (the agent already removed it) - then nothing needs writing.
+    """
+    req = (request or "").strip()
+    if not req:
+        return None
+    lines = text.split("\n")
+    for i, raw in enumerate(lines):
+        cr = "\r" if raw.endswith("\r") else ""
+        body = raw[:-1] if cr else raw
+        at = body.find(req)
+        if at < 0:
+            continue
+        code = body[:at].rstrip()
+        if code:
+            lines[i] = code + cr
+        else:
+            del lines[i]
+        return "\n".join(lines)
+    return None
+
+
+def _safe_source(root: Path, file_name: str) -> Path:
+    path = (root / str(file_name or "")).resolve()
+    if root not in path.parents or not path.is_file():
+        raise ValueError(f"Not a file in the project: {file_name}")
+    return path
+
+
+_GUIDE_FILES = ("AGENTS.md", "CLAUDE.md")
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    """Project sources (+ .qsf etc.) by posix relative path."""
+    from .workspace import _MAX_FILE_BYTES, _collect_sources
+
+    out: dict[str, bytes] = {}
+    for rel, path in _collect_sources(root, 3):
+        try:
+            if path.stat().st_size <= _MAX_FILE_BYTES:
+                out[rel.replace("\\", "/")] = path.read_bytes()
+        except OSError:
+            continue
+    return out
+
+
+def run_line_agent(project_dir: str | Path, file_name: str, prompt: str,
+                   request: str = "", agent_command: str = "claude",
+                   timeout_s: float = AGENT_RUN_TIMEOUT_S) -> dict:
+    """Run the agent headless on one "---" request in a private COPY of the project.
+
+    The user's files are not touched: the agent edits the copy, and the result
+    lists what it changed (``changes: [{name, before, after}]``, before None
+    for a new file) so the editor can ask "Apply these changes?" first.
+    """
+    import tempfile
     from .workspace import _resolve_root
 
-    if not _TASK_ID_RE.match(str(task_id or "")):
-        raise ValueError("Invalid line-task id")
     root = _resolve_root(project_dir)
-    return root / LINE_TASK_DIR / f"answer-{task_id}.md"
+    _safe_source(root, file_name)
+    rel_file = str(file_name).replace("\\", "/")
+    if not str(prompt or "").strip():
+        raise ValueError("Empty agent prompt")
+    before = _snapshot(root)
+    with tempfile.TemporaryDirectory(prefix="cyclone-agent-") as tmp:
+        work = Path(tmp)
+        for rel, data in before.items():
+            dst = work / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+        for guide in _GUIDE_FILES:  # pin guide for the agent, if the app wrote one
+            if (root / guide).is_file():
+                shutil.copyfile(root / guide, work / guide)
+        result = _run_agent(work, work / rel_file, prompt, request, agent_command, timeout_s)
+        changes = []
+        if result["ok"]:
+            after = _snapshot(work)
+            for rel, data in sorted(after.items()):
+                old = before.get(rel)
+                if old != data:
+                    changes.append({
+                        "name": rel,
+                        "before": None if old is None else old.decode("utf-8", errors="replace"),
+                        "after": data.decode("utf-8", errors="replace"),
+                    })
+    result["changes"] = changes
+    return result
 
 
-def prepare_line_task(project_dir: str | Path, task_id: str) -> dict:
-    """Create the answer folder and clear a stale answer for ``task_id``.
-
-    Returns ``{"answerPath": <absolute path>}`` - the path the prompt tells
-    the agent to write.  The folder gets a ``.gitignore`` so answers never
-    end up in the student's repository.
-    """
-    path = _task_answer_path(project_dir, task_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ignore = path.parent / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("*\n", encoding="utf-8")
-    if path.exists():
-        path.unlink()
-    return {"answerPath": str(path)}
-
-
-def read_line_answer(project_dir: str | Path, task_id: str) -> dict:
-    """``{"ready": bool, "answer": str, "mtime": float}`` for one line task."""
-    path = _task_answer_path(project_dir, task_id)
-    if not path.is_file():
-        return {"ready": False, "answer": "", "mtime": 0.0}
-    with path.open("rb") as fh:
-        data = fh.read(_MAX_ANSWER_BYTES + 1)
-    text = data[:_MAX_ANSWER_BYTES].decode("utf-8", errors="replace").replace("\r\n", "\n")
-    if len(data) > _MAX_ANSWER_BYTES:
-        text += "\n\n[answer truncated at 64 KiB]"
-    return {"ready": True, "answer": text, "mtime": path.stat().st_mtime}
+def _run_agent(cwd: Path, path: Path, prompt: str, request: str,
+               agent_command: str, timeout_s: float) -> dict:
+    argv = agent_argv(agent_command, prompt)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(argv, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout_s, creationflags=flags)
+    except FileNotFoundError:
+        return {"ok": False, "exitCode": None,
+                "output": f"Agent command not found: {argv[0]} (set it with 'Set Agent Command...')"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "exitCode": None,
+                "output": f"Agent took longer than {int(timeout_s // 60)} minutes and was stopped."}
+    output = (proc.stdout or "").strip() or (proc.stderr or "").strip()
+    if len(output) > _MAX_OUTPUT_CHARS:
+        output = output[-_MAX_OUTPUT_CHARS:]
+    if proc.returncode == 0 and path.is_file():
+        # The agent may have left the request comment in place: tidy it up.
+        current = path.read_bytes().decode("utf-8", errors="replace")
+        cleaned = strip_request_comment(current, request)
+        if cleaned is not None and cleaned != current:
+            path.write_bytes(cleaned.encode("utf-8"))
+    return {"ok": proc.returncode == 0, "exitCode": proc.returncode, "output": output}

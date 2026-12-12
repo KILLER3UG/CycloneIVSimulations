@@ -1,28 +1,12 @@
-// agentLineUi.js — Monaco side of the "---" line → terminal agent feature.
+// agentLineUi.js — Monaco side of the quiet "---" line → agent feature.
 //
-// * A ✦ glyph appears in the margin of every line whose comment starts with
-//   "---" (an agent request). Ordinary "--" comments get no glyph.
-// * Each sent line gets a task card (a Monaco view zone) right under it:
-//   "sent to agent…" while waiting, then the agent's answer.
-// * Edits the agent makes on disk arrive through the workspace watcher; the
-//   changed lines are NOT highlighted (by request); the card names the
-//   changed line range and offers "Revert agent edit",
-//   which is itself an undoable edit (Ctrl+Z / Ctrl+Y keep working).
-//
-// Task anchors are MODEL decorations (they survive tab
-// switches and move with the line as code is edited); the cards are editor
-// view zones, re-rendered for whichever model is visible.
+// * Text from a "---" marker to the end of its line is faded almost
+//   invisible, except on the line the cursor is on, so requests to the agent
+//   stay out of the way of the code. Ordinary "--" comments are untouched.
+// * Edits the agent makes on disk arrive through the workspace watcher and
+//   are applied with applyMinimalEdit() as ONE undo step (Ctrl+Z reverts).
 
-import { changedBlock, extractLineTask } from "../agentLine.js";
-
-const MAX_CARD_LINES = 14;
-
-function el(tag, cls, text) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
-    return n;
-}
+import { agentMarkerColumn } from "../agentLine.js";
 
 /**
  * Replace a model's text with `nextText` as ONE undo step that touches only
@@ -69,201 +53,44 @@ export function applyMinimalEdit(model, monaco, nextText) {
     return true;
 }
 
-export function createAgentLineUi(editor, monaco, h = {}) {
-    const tasks = new Map(); // id -> task
-    let zoneIds = [];
-    const glyph = editor.createDecorationsCollection([]);
+/**
+ * Fade every "---" request on the visible model, except on the cursor line.
+ * Decorations are recomputed on content, cursor and model changes (cheap: one
+ * pass over the lines, debounced for typing in big files).
+ */
+export function createAgentLineFade(editor, monaco) {
+    const fade = editor.createDecorationsCollection([]);
+    let timer = 0;
 
-    // -- ✦ glyph on every "---" request line --------------------------------------
-    let glyphTimer = 0;
-    function refreshGlyph() {
+    function refresh() {
+        timer = 0;
         const model = editor.getModel();
-        if (!model) { glyph.clear(); return; }
+        if (!model) { fade.clear(); return; }
+        const cursorLine = editor.hasTextFocus?.() === false ? -1 : (editor.getPosition()?.lineNumber ?? -1);
         const marks = [];
-        const lines = model.getLinesContent();
-        for (let i = 0; i < lines.length; i += 1) {
-            if (!lines[i].includes("---") || !extractLineTask(lines[i])) continue;
+        const count = model.getLineCount();
+        for (let ln = 1; ln <= count; ln += 1) {
+            if (ln === cursorLine) continue;
+            const text = model.getLineContent(ln);
+            const col = agentMarkerColumn(text);
+            if (col < 1) continue;
             marks.push({
-                range: new monaco.Range(i + 1, 1, i + 1, 1),
-                options: {
-                    glyphMarginClassName: "ep-agent-glyph",
-                    glyphMarginHoverMessage: { value: 'Send this "---" request to the terminal agent (click, or **Ctrl+Alt+Enter** on the line)' },
-                },
+                range: new monaco.Range(ln, col, ln, text.length + 1),
+                options: { inlineClassName: "ep-agent-ghost", stickiness: 1 },
             });
         }
-        glyph.set(marks);
-    }
-    editor.onDidChangeModelContent(() => {
-        clearTimeout(glyphTimer);
-        glyphTimer = setTimeout(refreshGlyph, 120);
-    });
-    editor.onDidChangeModel(() => { refreshGlyph(); render(); });
-    let lastWidth = 0;
-    editor.onDidLayoutChange((lay) => {
-        if (Math.abs(lay.contentWidth - lastWidth) < 8 || !tasks.size) return;
-        lastWidth = lay.contentWidth;
-        render();
-    });
-
-    editor.onMouseDown((e) => {
-        const t = e.target;
-        if (t?.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
-        const line = t.position?.lineNumber;
-        const model = editor.getModel();
-        if (!line || !model || !extractLineTask(model.getLineContent(line))) return;
-        h.onSend?.(line);
-    });
-
-    // -- task lifecycle -------------------------------------------------------
-    function anchorLine(task) {
-        const r = task.model.isDisposed() ? null : task.model.getDecorationRange(task.anchor[0]);
-        return r ? r.startLineNumber : task.line;
+        fade.set(marks);
     }
 
-    function addTask({ id, file, model, line, task }) {
-        const anchor = model.deltaDecorations([], [{
-            range: new monaco.Range(line, 1, line, 1),
-            options: {
-                isWholeLine: true,
-                className: "ep-agent-line",
-                stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
-            },
-        }]);
-        tasks.set(id, {
-            id, file, model, line, task, anchor,
-            state: "pending", answer: "", note: "Sent to the terminal agent - waiting for its answer...",
-            edits: [], sentAt: Date.now(),
-        });
-        render();
-    }
-
-    function setState(id, state, { answer, note } = {}) {
-        const t = tasks.get(id);
-        if (!t) return;
-        t.state = state;
-        if (answer != null) t.answer = answer;
-        if (note != null) t.note = note;
-        // A finished task keeps the agent's edit summary but not "waiting...".
-        else if (state !== "pending" && !t.edits.length) t.note = "";
-        render();
-    }
-
-    /** Most recent unfinished-or-answered task for `file` (edits are attributed to it). */
-    function taskForFile(file) {
-        let best = null;
-        for (const t of tasks.values()) {
-            if (t.file !== file || t.state === "dismissed") continue;
-            if (!best || t.sentAt > best.sentAt) best = t;
-        }
-        return best;
-    }
-
-    /** Called after an external (on-disk) edit was applied to `file`'s model. */
-    function recordEdit(file, beforeText, afterText) {
-        const t = taskForFile(file);
-        if (!t || t.model.isDisposed()) return false;
-        const blk = changedBlock(beforeText, afterText);
-        if (!blk) return false;
-        t.edits.push({ before: beforeText, after: afterText });
-        const n = Math.max(0, blk.newEndLine - blk.startLine + 1);
-        t.note = `Agent edited ${file}: lines ${blk.startLine}-${Math.max(blk.startLine, blk.newEndLine)}`
-            + ` (${n} line${n === 1 ? "" : "s"} now). Ctrl+Z undoes it like any edit.`;
-        render();
-        return true;
-    }
-
-    /** Undo every agent edit of this task as ONE new undoable edit. */
-    function revert(id) {
-        const t = tasks.get(id);
-        if (!t || !t.edits.length || t.model.isDisposed()) return false;
-        const first = t.edits[0].before;
-        const last = t.edits[t.edits.length - 1].after;
-        if (t.model.getValue() !== last) {
-            h.notify?.("The file changed after the agent's edit - use Ctrl+Z to step back instead.", "warn");
-            return false;
-        }
-        applyMinimalEdit(t.model, monaco, first);
-        t.edits = [];
-        t.note = "Agent edit reverted (Ctrl+Z brings it back).";
-        h.onReverted?.(t.file, t.model.getValue());
-        render();
-        return true;
-    }
-
-    function dismiss(id) {
-        const t = tasks.get(id);
-        if (!t) return;
-        if (!t.model.isDisposed()) t.model.deltaDecorations(t.anchor, []);
-        t.state = "dismissed";
-        tasks.delete(id);
-        h.onDismiss?.(id);
-        render();
-    }
-
-    // -- cards ------------------------------------------------------------------
-    function card(t) {
-        const root = el("div", `ep-agent-card ep-agent-${t.state}`);
-        const head = el("div", "ep-agent-head");
-        const badge = el("span", "ep-agent-badge",
-            t.state === "pending" ? "✦ Agent - working" : t.state === "error" ? "✦ Agent - problem" : "✦ Agent answer");
-        head.appendChild(badge);
-        head.appendChild(el("span", "ep-agent-task", `"${t.task}"`));
-        const actions = el("span", "ep-agent-actions");
-        const button = (label, title, fn) => {
-            const b = el("button", "ep-agent-btn", label);
-            b.type = "button";
-            b.title = title;
-            // Monaco handles mousedown on its view; act there and stop it so
-            // the click does not just move the caret.
-            b.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(); });
-            return b;
-        };
-        if (t.edits.length) actions.appendChild(button("Revert agent edit", "Undo the agent's changes to this file (undoable)", () => revert(t.id)));
-        if (t.state === "pending") actions.appendChild(button("Terminal", "Show the agent in the terminal", () => h.onShowTerminal?.()));
-        actions.appendChild(button("Dismiss", "Close this card (keeps the code as it is)", () => dismiss(t.id)));
-        head.appendChild(actions);
-        root.appendChild(head);
-        if (t.note) root.appendChild(el("div", "ep-agent-note", t.note));
-        if (t.answer) root.appendChild(el("pre", "ep-agent-answer", t.answer));
-        return root;
-    }
-
-    function cardLines(t) {
-        const answerLines = t.answer ? t.answer.split("\n").length : 0;
-        return Math.min(MAX_CARD_LINES, 2 + (t.note ? 1 : 0) + answerLines);
-    }
-
-    function render() {
-        const model = editor.getModel();
-        editor.changeViewZones((acc) => {
-            for (const id of zoneIds) acc.removeZone(id);
-            zoneIds = [];
-            if (!model) return;
-            // A zone is as wide as the SCROLLABLE content; size the card to the
-            // visible width so its buttons are never scrolled out of view.
-            const lay = editor.getLayoutInfo();
-            const width = Math.max(220, lay.contentWidth - lay.verticalScrollbarWidth - 64);
-            for (const t of tasks.values()) {
-                if (t.model !== model) continue;
-                // Monaco forces the zone node to width:100% of the scroll
-                // width, so the card lives in a wrapper it does not touch.
-                const node = el("div", "ep-agent-zone");
-                const c = card(t);
-                c.style.width = `${width}px`;
-                node.appendChild(c);
-                zoneIds.push(acc.addZone({
-                    afterLineNumber: anchorLine(t),
-                    heightInLines: cardLines(t),
-                    domNode: node,
-                    suppressMouseDown: false,
-                }));
-            }
-        });
-    }
-
-    return {
-        addTask, setState, recordEdit, revert, dismiss, render, refreshGlyph,
-        hasTask: (id) => tasks.has(id),
-        pendingCount: () => Array.from(tasks.values()).filter((t) => t.state === "pending").length,
+    const schedule = (delay = 0) => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(refresh, delay);
     };
+    editor.onDidChangeModelContent?.(() => schedule(60));
+    editor.onDidChangeCursorPosition?.(() => schedule(0));
+    editor.onDidChangeModel?.(() => schedule(0));
+    editor.onDidFocusEditorText?.(() => schedule(0));
+    editor.onDidBlurEditorText?.(() => schedule(0));
+    schedule(0);
+    return { refresh };
 }

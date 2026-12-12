@@ -1,15 +1,13 @@
-// agentLine.js — pure helpers for the editor's "--" line → terminal agent feature.
+// agentLine.js — pure helpers for the editor's quiet "---" line → agent feature.
 //
-// A student writes a question or task after "---" (three dashes: still a
-// VHDL comment, so the file keeps compiling), e.g.
-//     count <= count + 1;  --- why does this never reach 9 on the board?
-// and presses Ctrl+Alt+Enter (or the ✦ glyph). The text after "---" is sent
-// as ONE line to the CLI agent running in the app's terminal (Claude Code,
-// Codex, Gemini CLI, ...). The agent edits the file on disk — the workspace
-// watcher brings those edits into the editor — and writes its answer to
-// <project>/.cyclone-agent/answer-<id>.md, which the editor shows under the
-// line. Ordinary "--" comments are never sent, and even a "---" line is sent
-// only by an explicit trigger (never while typing).
+// A student writes a request after "---" (three dashes: still a VHDL
+// comment, so the file keeps compiling), e.g.
+//     led <= count(25 downto 22);  --- LEDs are active-low here, fix it
+// and presses Ctrl+Alt+Enter. The backend runs the CLI agent headless
+// (`claude -p ...`) in the project folder; the agent edits the file on disk
+// and the workspace watcher brings the edit into the editor. Ordinary "--"
+// comments are never sent, and a "---" line is sent only by the shortcut or
+// the context menu (never while typing).
 //
 // Everything here is DOM- and Monaco-free so it can be unit-tested.
 
@@ -55,127 +53,68 @@ export function oneLine(text, max = 600) {
     return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-/** Short random id, safe for the backend's ^[A-Za-z0-9_-]{4,64}$ check. */
-export function newTaskId(now = Date.now(), rand = Math.random) {
-    const r = Math.floor(rand() * 0xffffff).toString(36).padStart(5, "0");
-    return `t${now.toString(36)}${r}`.slice(0, 32);
+/**
+ * 1-based column where a "---" request marker starts on `line`, or -1. Exactly
+ * three dashes start a request, so a "----------" separator stays visible;
+ * the marker alone counts too, so the text fades as soon as "---" is typed.
+ */
+export function agentMarkerColumn(line) {
+    const s = String(line ?? "");
+    const at = commentStart(s);
+    if (at < 0 || !s.startsWith(TASK_MARKER, at) || s[at + TASK_MARKER.length] === "-") return -1;
+    return at + 1;
+}
+
+/** "led1=PIN_87; KEY1=PIN_88; ..." from /api/pins/table rows. */
+export function formatPinTable(pins) {
+    return (Array.isArray(pins) ? pins : [])
+        .filter((p) => p && p.pin)
+        .map((p) => `${oneLine(p.label || p.role || "?", 40)}=${p.pin}`)
+        .join("; ");
 }
 
 /**
- * The single-line prompt typed into the agent. It names the file and line,
- * quotes the task and the code on that line, and asks for (1) in-place edits
- * of the file and (2) a short answer written to `answerPath`.
+ * The prompt for the headless agent run. It names the file and line, quotes
+ * the request and the code on that line, gives the board's pin table, and
+ * says how to edit (code first; the .qsf kept in step with the ports).
  */
-export function buildAgentPrompt({ task, code = "", file, absPath, line, answerPath, topEntity = "" }) {
-    const parts = [
-        `[Cyclone IV Studio editor task] In ${absPath || file} line ${line}`
-            + (topEntity ? ` (top-level entity ${topEntity})` : "")
-            + `, the user wrote this request as a VHDL "---" comment: "${oneLine(task, 400)}".`,
-        code ? `The code on that line is: ${oneLine(code, 200)}` : "",
-        `If code changes are needed, edit ${absPath || file} directly and keep unrelated code unchanged;`
-            + ` you may delete that "---" request comment once it is handled.`,
-        `Then write a short plain-text answer (what you changed and why, or the explanation if nothing`
-            + ` needed changing) to ${answerPath} - the editor shows that file to the user.`,
+export function buildQuietPrompt({ task, code = "", file, absPath, line, topEntity = "", pins = [], boardName = "" }) {
+    const where = `${absPath || file} line ${line}` + (topEntity ? ` (top-level entity ${topEntity})` : "");
+    const target = absPath || file;
+    const table = formatPinTable(pins);
+    // Rules for the headless agent: it runs with no one watching (edits
+    // auto-accepted, no shell) and its output is not shown to the user, so
+    // the result must be in the files.
+    const rules = [
+        `The request usually describes a problem the user sees on the app's simulated 3D devboard (LEDs, 7-segment, buzzer, keys): find the cause and fix the code in ${target} so it behaves correctly on the board.`,
+        `Keep unrelated code unchanged; edit other project files only when the fix needs it. Keep the file valid VHDL and remove the "---" request comment when done.`,
+        !boardName || /easyfpga|rz/i.test(boardName)
+            ? `Board: RZ-EasyFPGA A2.2 (Cyclone IV EP4CE6E22C8, 50 MHz clock, see FPGA_CLK in the pin table); LEDs, keys, RESET, DIP switches, 7-segment segments and digit selects and the buzzer are active-low.`
+            : `Board: ${oneLine(boardName, 80)}.`,
+        `Pins: every top-level port must be assigned in the project's .qsf ("set_location_assignment PIN_<number> -to port", vector bits as "name[i]", plus "set_instance_assignment -name IO_STANDARD \"3.3-V LVTTL\" -to port"). If you add, rename or remove ports, update the .qsf to match: one pin per port bit, never reuse a pin, and keep pins the user already set unless they are wrong for the port's function.`,
+        table ? `Board pin table: ${table}.` : "",
+        `Do not ask questions and do not explain: nobody reads your reply, only the edited files.`,
     ];
-    return oneLine(parts.filter(Boolean).join(" "), 2000);
+    const parts = [
+        `[Cyclone IV Studio editor request] In ${where} (paths are relative to the current folder), the user wrote this request as a VHDL "---" comment: "${oneLine(task, 400)}".`,
+        code ? `The code on that line is: ${oneLine(code, 200)}` : "",
+        ...rules,
+    ];
+    return oneLine(parts.filter(Boolean).join(" "), 6000);
 }
 
-/**
- * True when the terminal is sitting at a plain shell prompt (no agent
- * running): PowerShell "PS C:\x>", cmd "C:\x>", bash "user@host:~$" / "$ ".
- * Only the last non-empty line of the mirror is inspected.
- */
-export function looksLikeShellPrompt(mirrorText) {
-    const lines = String(mirrorText ?? "").split(/\n/).map((l) => l.replace(/\s+$/, ""));
-    let last = "";
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-        if (lines[i].trim()) { last = lines[i]; break; }
-    }
-    if (!last) return true; // nothing printed yet: a fresh shell
-    return /^PS [^>]*>$/.test(last)          // PowerShell
-        || /^[A-Za-z]:\\[^>]*>$/.test(last)  // cmd.exe
-        || /^[^\s]*@[^\s]*:[^$#]*[$#]$/.test(last) // bash user@host:dir$
-        || /^[$#]$/.test(last.trim());       // bare $ / #
+/** Text with CRLF / CR line endings turned into LF. */
+export function normEol(text) {
+    return String(text ?? "").replace(/\r\n?/g, "\n");
 }
 
-// Text that agent TUIs keep on screen (status lines, banners, key hints).
-const AGENT_SIGNATURES = [
-    /\? for shortcuts/i, /esc to interrupt/i, /Welcome to Claude/i, /Claude Code/i,
-    /accept edits on/i, /bypass permissions/i, /auto-accept/i,              // Claude Code
-    /OpenAI Codex/i, /codex>/i, /\bctrl\s*\+?\s*c to quit\b/i,             // Codex CLI
-    /Gemini CLI/i, /Using:? \d+ GEMINI\.md/i,                              // Gemini CLI
-    /\baider v\d/i,                                                        // aider
-];
-
-/**
- * True when the terminal is showing an agent's TUI. Only the text AFTER the
- * last shell prompt counts, so an agent that already exited back to the
- * shell is not mistaken for a running one.
- */
-export function looksLikeAgentTui(mirrorText) {
-    const text = String(mirrorText ?? "");
-    const lines = text.split(/\n/);
-    let from = 0;
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const l = lines[i].replace(/\s+$/, "");
-        if (/^PS [^>]*>/.test(l) || /^[A-Za-z]:\\[^>]*>$/.test(l)) { from = i + 1; break; }
-    }
-    const tail = lines.slice(from).join("\n");
-    return AGENT_SIGNATURES.some((re) => re.test(tail));
-}
-
-/**
- * How to deliver a prompt: "type" it into a running agent, or "launch" the
- * agent with it. Launching is the default: typing a launch command into an
- * agent is still a readable request for it, whereas typing a raw prompt into
- * a shell would run it as a (failing) command.
- */
-export function deliveryMode(mirrorText) {
-    if (looksLikeShellPrompt(mirrorText)) return "launch";
-    return looksLikeAgentTui(mirrorText) ? "type" : "launch";
-}
-
-/** Quote one argument for the given shell id ("powershell" | "cmd" | "gitbash"). */
-export function quoteForShell(text, shellId = "powershell") {
-    const s = oneLine(text, 4000);
-    if (shellId === "cmd") {
-        // cmd has no reliable escape for " inside "..."; % and ^ would expand.
-        return `"${s.replace(/"/g, "'").replace(/%/g, " percent").replace(/\^/g, "")}"`;
-    }
-    // PowerShell and bash: single quotes are literal; double an embedded quote
-    // (PowerShell) or close-escape-reopen it (bash).
-    if (shellId === "gitbash" || shellId === "bash") return `'${s.replace(/'/g, "'\\''")}'`;
-    return `'${s.replace(/'/g, "''")}'`;
-}
-
-/** Command that starts the agent with the prompt as its first message. */
-export function buildLaunchCommand(agentCommand, prompt, shellId = "powershell") {
-    const cmd = String(agentCommand || "claude").trim() || "claude";
-    return `${cmd} ${quoteForShell(prompt, shellId)}`;
-}
-
-/**
- * Smallest single block that differs between two texts, by line:
- * `{ startLine, oldEndLine, newEndLine, text }` (1-based, inclusive end;
- * an end before start means "no lines" on that side). `text` is the
- * replacement for lines startLine..oldEndLine of the old text. Returns null
- * when the texts are equal.
- */
-export function changedBlock(oldText, newText) {
-    const a = String(oldText ?? "");
-    const b = String(newText ?? "");
-    if (a === b) return null;
-    const al = a.split("\n");
-    const bl = b.split("\n");
+/** Lines added / removed between two texts (common leading and trailing lines ignored). */
+export function lineDelta(before, after) {
+    const a = normEol(before).split("\n");
+    const b = normEol(after).split("\n");
     let pre = 0;
-    while (pre < al.length && pre < bl.length && al[pre] === bl[pre]) pre += 1;
+    while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre += 1;
     let suf = 0;
-    while (suf < al.length - pre && suf < bl.length - pre
-        && al[al.length - 1 - suf] === bl[bl.length - 1 - suf]) suf += 1;
-    return {
-        startLine: pre + 1,
-        oldEndLine: al.length - suf,
-        newEndLine: bl.length - suf,
-        text: bl.slice(pre, bl.length - suf).join("\n"),
-    };
+    while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf += 1;
+    return { added: b.length - pre - suf, removed: a.length - pre - suf };
 }
