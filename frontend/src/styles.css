@@ -2713,11 +2713,11 @@ body {
    cursor stay fully visible. */
 .monaco-editor .ep-agent-ghost {
     /* Light editor: pure white would vanish, so a near-white grey. */
-    color: rgba(0, 0, 0, 0.13) !important;
+    color: rgba(0, 0, 0, 0.03) !important;
     font-style: normal !important;
 }
 .monaco-editor.vs-dark .ep-agent-ghost {
-    color: rgba(255, 255, 255, 0.14) !important;
+    color: rgba(255, 255, 255, 0.035) !important;
 }
 
 

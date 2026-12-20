@@ -4,6 +4,11 @@ All notable changes to **Cyclone IV Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.12] - 2026-12-20
+
+### Changed
+- **Lower `---` ghost-comment opacity**: reduced off-cursor `---` request text opacity in the editor from `0.13` to `0.03` (light) / `0.035` (dark) so request lines stay barely perceptible until edited.
+
 ## [0.1.11] - 2026-12-20
 
 ### Added
