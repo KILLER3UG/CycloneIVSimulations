@@ -25,7 +25,7 @@ import { resolveCurrentVersion, runUpdateFlow, updatesSupported } from "./update
 import { buildVcd } from "./vcdExport.js";
 import { createTerminalController } from "./ui/terminal.js";
 import { resolveFileDir } from "./ui/terminalPath.js";
-import { buildQuietPrompt, lineDelta, normEol, oneLine } from "./agentLine.js";
+import { buildQuietPrompt, oneLine } from "./agentLine.js";
 import { evaluateBoardPinGate, pinPlanHasAssignments } from "./pinPlanGate.js";
 import { createMenuBar } from "./ui/menuBar.js";
 import { createLeftDock, TASKS } from "./ui/leftDock.js";
@@ -2435,20 +2435,21 @@ async function saveWorkspaceNow() {
     return false;
 }
 
-async function runQuietAgent({ file, line, task, code }) {
+async function runQuietAgent({ file, line, task, code, rawRequest, removeMarker }) {
     if (!S.workspaceDir) {
         toast("Open a project folder first (File > Open Folder): the agent works on the project files.", { kind: "warn" });
         return;
     }
-    // The agent works on a copy of the files on disk: unsaved editor text must be there first.
+    // Remove the "---" line from the editor immediately so it never lingers
+    // in the file while the agent works, then flush the clean whole file to disk.
+    removeMarker?.();
     if (!(await saveWorkspaceNow())) {
         toast(`Could not save ${file} to ${S.workspaceDir}; not sent to the agent.`, { kind: "error" });
         return;
     }
-    const lineText = editor?.editor?.getModel?.()?.getLineContent?.(line) || "";
-    const request = lineText.slice(Math.max(0, lineText.indexOf("---"))).trim();
+    const request = String(rawRequest || "").trim();
     const topEntity = editor?.getTopContext?.()?.topEntity || "";
-    // The agent runs in a private copy of the project, so paths are relative.
+    // The agent runs in a private copy of the whole project, so paths are relative.
     const prompt = buildQuietPrompt({ task, code, file, line, topEntity, ...(await boardPinTable()) });
     const dir = S.workspaceDir;
     let res;
@@ -2464,64 +2465,30 @@ async function runQuietAgent({ file, line, task, code }) {
         toast(`Agent failed on ${file}:${line}: ${why}`, { kind: "error" });
         return;
     }
+    if (S.workspaceDir !== dir) return;
     const changes = Array.isArray(out.changes) ? out.changes : [];
-    if (!changes.length) {
-        toast(`The agent made no changes for ${file}:${line}.`, { kind: "info" });
-        return;
-    }
-    confirmAgentChanges({ dir, file, line, task, topEntity, changes });
-}
-
-/** "Apply these changes?" - nothing is written until the user presses OK. */
-function confirmAgentChanges({ dir, file, line, task, topEntity, changes }) {
-    const current = new Map((editor?.getFiles?.() || []).map((f) => [f.name, f.content]));
-    const body = document.createElement("div");
-    body.className = "agent-apply";
-    const head = document.createElement("div");
-    head.className = "agent-apply-task";
-    head.textContent = `${file}:${line} — ${oneLine(task, 160)}`;
-    body.appendChild(head);
-    const list = document.createElement("ul");
-    list.className = "agent-apply-list";
-    for (const c of changes) {
-        const li = document.createElement("li");
-        const { added, removed } = lineDelta(c.before ?? "", c.after ?? "");
-        const edited = current.has(c.name) && c.before != null
-            && normEol(current.get(c.name)) !== normEol(c.before);
-        li.textContent = `${c.name}  ${c.before == null ? "(new file)" : `+${added} −${removed}`}`
-            + (edited ? "  — you edited this file meanwhile; OK replaces your edits" : "");
-        list.appendChild(li);
-    }
-    body.appendChild(list);
-    dialog({
-        title: "Apply these changes?",
-        body,
-        actions: [
-            { label: "Cancel", onClick: () => log(`Agent changes for ${file}:${line} discarded`, "info") },
-            {
-                label: "OK", kind: "primary", onClick: () => {
-                    void applyAgentChanges({ dir, file, line, topEntity, changes });
-                },
-            },
-        ],
-    });
+    if (!changes.length) return;
+    await applyAgentChanges({ dir, file, line, topEntity, changes });
 }
 
 async function applyAgentChanges({ dir, file, line, topEntity, changes }) {
+    let res;
     try {
-        const res = await api.workspaceWrite(dir, changes.map((c) => ({ name: c.name, content: c.after })));
+        res = await api.workspaceWrite(dir, changes.map((c) => ({ name: c.name, content: c.after })));
         if (!res?.httpOk) throw new Error(res?.data?.message || "write failed");
     } catch (err) {
         toast(`Could not apply the agent's changes: ${err?.message || err}`, { kind: "error" });
         return;
     }
-    // Then make sure every port has a pin (keeps the agent's/user's pins,
-    // fills the rest). The workspace watcher brings the files into the editor
-    // as one undo step each, and the .qsf into the Pin Planner and 3D board.
+    if (res?.data?.files) {
+        applyWorkspaceUpdate(res.data);
+        if (S.workspaceVersion) workspaceSession?.workspaceAck?.(S.workspaceVersion);
+    }
+    // Make sure every port has a pin (keeps the agent's/user's pins, fills the rest).
+    // Any .qsf update reaches the Pin Planner and 3D board via the workspace watcher.
     try {
         await api.pinsAutoAssign({ dir, write: true, onlyMissing: true, ...(topEntity ? { top: topEntity } : {}) });
     } catch { /* pins stay as the agent left them */ }
-    log(`Applied agent changes for ${file}:${line}: ${changes.map((c) => c.name).join(", ")}`, "ok");
 }
 
 let pinTableCache = null;

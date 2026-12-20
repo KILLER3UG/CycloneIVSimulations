@@ -2720,8 +2720,4 @@ body {
     color: rgba(255, 255, 255, 0.14) !important;
 }
 
-/* "Apply these changes?" dialog for quiet "---" agent runs (main.js). */
-.agent-apply { font-size: 12.5px; min-width: 340px; }
-.agent-apply-task { color: #4b5563; font-style: italic; margin-bottom: 6px; }
-.agent-apply-list { margin: 0; padding-left: 18px; font-family: Consolas, "Cascadia Code", ui-monospace, monospace; }
-.agent-apply-list li { margin: 2px 0; }
+

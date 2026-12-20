@@ -6,7 +6,7 @@
 // * Edits the agent makes on disk arrive through the workspace watcher and
 //   are applied with applyMinimalEdit() as ONE undo step (Ctrl+Z reverts).
 
-import { agentMarkerColumn } from "../agentLine.js";
+import { agentMarkerColumn, extractLineTask } from "../agentLine.js";
 
 /**
  * Replace a model's text with `nextText` as ONE undo step that touches only
@@ -49,6 +49,36 @@ export function applyMinimalEdit(model, monaco, nextText) {
         // still the same single undo step.
         model.pushEditOperations([], [{ range: model.getFullModelRange(), text: next }], () => null);
     }
+    model.pushStackElement();
+    return true;
+}
+
+/**
+ * Remove a "---" request comment from `line` (1-based) in `model` immediately
+ * as a single undoable edit. Keeps any code before the "---" marker; if the
+ * line held only the "---" comment, deletes the entire line cleanly.
+ * Returns true when the model was edited.
+ */
+export function removeLineTask(model, monaco, line) {
+    if (!model || !monaco) return false;
+    const count = model.getLineCount();
+    if (line < 1 || line > count) return false;
+    const text = model.getLineContent(line);
+    const parsed = extractLineTask(text);
+    if (!parsed) return false;
+    let range;
+    if (parsed.code) {
+        range = new monaco.Range(line, parsed.code.length + 1, line, text.length + 1);
+    } else if (line < count) {
+        range = new monaco.Range(line, 1, line + 1, 1);
+    } else if (line > 1) {
+        const prevEnd = model.getLineMaxColumn(line - 1);
+        range = new monaco.Range(line - 1, prevEnd, line, text.length + 1);
+    } else {
+        range = new monaco.Range(1, 1, 1, text.length + 1);
+    }
+    model.pushStackElement();
+    model.pushEditOperations([], [{ range, text: "" }], () => null);
     model.pushStackElement();
     return true;
 }

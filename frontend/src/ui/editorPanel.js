@@ -10,8 +10,8 @@ import { icon } from "./icons.js";
 import { registerLanguages, languageForFile } from "./grammars.js";
 import { dialog, toast } from "./toast.js";
 import { parseEntitiesWithPorts } from "../pinPlanner.js";
-import { extractLineTask } from "../agentLine.js";
-import { applyMinimalEdit, createAgentLineFade, toModelEol } from "./agentLineUi.js";
+import { findLineTask } from "../agentLine.js";
+import { applyMinimalEdit, createAgentLineFade, removeLineTask, toModelEol } from "./agentLineUi.js";
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 registerLanguages(monaco);
@@ -207,13 +207,28 @@ export function createEditorPanel(root, h) {
         const model = editor.getModel();
         const f = files[activeFile];
         if (!model || !f) return false;
-        const line = lineNumber || editor.getPosition()?.lineNumber || 1;
-        const parsed = extractLineTask(model.getLineContent(line));
+        const preferred = lineNumber || editor.getPosition()?.lineNumber || 1;
+        const lines = [];
+        const count = model.getLineCount();
+        for (let ln = 1; ln <= count; ln += 1) lines.push(model.getLineContent(ln));
+        const parsed = findLineTask(lines, preferred);
         if (!parsed) {
-            toast('Only "---" lines go to the agent: write your question or task after "---" on this line, then press Ctrl+Alt+Enter. ("--" stays an ordinary comment.)', { kind: "warn" });
+            toast('Only "---" lines go to the agent: write your question or task after "---" anywhere in the file, then press Ctrl+Alt+Enter. ("--" stays an ordinary comment.)', { kind: "warn" });
             return false;
         }
-        h.onAgentLine?.({ file: f.name, line, model, task: parsed.task, code: parsed.code });
+        h.onAgentLine?.({
+            file: f.name,
+            line: parsed.line,
+            model,
+            task: parsed.task,
+            code: parsed.code,
+            rawRequest: parsed.rawRequest,
+            removeMarker: () => {
+                if (removeLineTask(model, monaco, parsed.line)) {
+                    f.content = model.getValue();
+                }
+            },
+        });
         return true;
     }
 

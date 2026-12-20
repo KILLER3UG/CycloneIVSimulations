@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
-    agentMarkerColumn, buildQuietPrompt, commentStart, extractLineTask, formatPinTable, lineDelta, oneLine,
+    agentMarkerColumn, buildQuietPrompt, commentStart, extractLineTask, findLineTask, formatPinTable, lineDelta, oneLine,
 } from "./agentLine.js";
+import { removeLineTask } from "./ui/agentLineUi.js";
 
 describe("commentStart / extractLineTask", () => {
     it("finds the comment after code", () => {
         const t = extractLineTask("    count <= count + 1;  --- why does this overflow?");
-        expect(t).toEqual({ code: "    count <= count + 1;", task: "why does this overflow?", column: 26 });
+        expect(t).toEqual({
+            code: "    count <= count + 1;",
+            task: "why does this overflow?",
+            column: 26,
+            rawRequest: "--- why does this overflow?",
+        });
     });
 
     it("ignores -- inside a string literal", () => {
@@ -39,6 +45,68 @@ describe("commentStart / extractLineTask", () => {
     });
 });
 
+describe("findLineTask", () => {
+    it("prefers the cursor line, otherwise finds the nearest --- anywhere in the file", () => {
+        const lines = [
+            "--- top request",
+            "library ieee;",
+            "entity top is end;",
+            "--- bottom request",
+        ];
+        expect(findLineTask(lines, 1)?.task).toBe("top request");
+        expect(findLineTask(lines, 2)?.task).toBe("top request");
+        expect(findLineTask(lines, 3)?.task).toBe("bottom request");
+        expect(findLineTask(lines, 4)?.task).toBe("bottom request");
+        expect(findLineTask(["library ieee;", "-- plain comment"], 1)).toBeNull();
+    });
+});
+
+describe("removeLineTask", () => {
+    function makeFakeModel(text) {
+        let lines = text.split("\n");
+        const monaco = {
+            Range: class Range {
+                constructor(sl, sc, el, ec) { this.sl = sl; this.sc = sc; this.el = el; this.ec = ec; }
+            },
+        };
+        const model = {
+            getLineCount: () => lines.length,
+            getLineContent: (n) => lines[n - 1],
+            getLineMaxColumn: (n) => lines[n - 1].length + 1,
+            getValue: () => lines.join("\n"),
+            pushStackElement: () => {},
+            pushEditOperations: (_sel, edits) => {
+                for (const { range: r, text: ins } of edits) {
+                    const before = lines[r.sl - 1].slice(0, r.sc - 1);
+                    const after = lines[r.el - 1].slice(r.ec - 1);
+                    lines.splice(r.sl - 1, r.el - r.sl + 1, ...(before + ins + after).split("\n"));
+                }
+            },
+        };
+        return { model, monaco };
+    }
+
+    it("strips inline --- comment while preserving code before it", () => {
+        const { model, monaco } = makeFakeModel("begin\n  led <= x;  --- invert\nend;");
+        expect(removeLineTask(model, monaco, 2)).toBe(true);
+        expect(model.getValue()).toBe("begin\n  led <= x;\nend;");
+    });
+
+    it("deletes a standalone --- line cleanly (middle, last, or only line)", () => {
+        const mid = makeFakeModel("begin\n  --- rewrite whole file\nend;");
+        expect(removeLineTask(mid.model, mid.monaco, 2)).toBe(true);
+        expect(mid.model.getValue()).toBe("begin\nend;");
+
+        const last = makeFakeModel("begin\n--- at end");
+        expect(removeLineTask(last.model, last.monaco, 2)).toBe(true);
+        expect(last.model.getValue()).toBe("begin");
+
+        const only = makeFakeModel("--- build a counter");
+        expect(removeLineTask(only.model, only.monaco, 1)).toBe(true);
+        expect(only.model.getValue()).toBe("");
+    });
+});
+
 describe("agentMarkerColumn (what gets faded)", () => {
     it("marks a request from its three dashes, even before any text is typed", () => {
         expect(agentMarkerColumn("led <= x; --- fix polarity")).toBe(11);
@@ -56,16 +124,20 @@ describe("agentMarkerColumn (what gets faded)", () => {
 });
 
 describe("quiet prompt", () => {
-    it("is a single line naming file, line, task and code", () => {
+    it("is a single line instructing whole-file editing regardless of marker position", () => {
         const p = buildQuietPrompt({
             task: "add a 2-FF\nsynchronizer", code: "if btn = '0' then", file: "buzz.vhd",
             absPath: "C:\\proj\\buzz.vhd", line: 12, topEntity: "buzz",
         });
         expect(p).not.toMatch(/[\r\n]/);
-        expect(p).toContain("C:\\proj\\buzz.vhd line 12");
+        expect(p).toContain("C:\\proj\\buzz.vhd");
+        expect(p).toContain("request written at line 12");
         expect(p).toContain("top-level entity buzz");
         expect(p).toContain('"add a 2-FF synchronizer"');
         expect(p).toContain("if btn = '0' then");
+        expect(p).toContain("Read the entire file C:\\proj\\buzz.vhd");
+        expect(p).toContain("applies to the whole file C:\\proj\\buzz.vhd");
+        expect(p).not.toContain("Keep unrelated code unchanged");
     });
 
     it("oneLine strips control characters and caps length", () => {
