@@ -4,6 +4,13 @@ All notable changes to **Cyclone IV Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.11] - 2026-12-20
+
+### Added
+- **In-process native Rust backend (`cyclone-server`)**: the Tauri desktop app now hosts `cyclone-server` natively in-process instead of bundling a frozen Python sidecar, alongside a smart HDL pin auto-assigner and a project Home page.
+- **Board-reality design-rule checks (DRC)**: catches hardware-level issues for practicum designs (active-low polarity mismatches, clock/reset issues, and board wiring pitfalls) directly in the Problems pane.
+- **Quiet `---` headless editor requests**: writing a `---` comment anywhere in a file and pressing `Ctrl+Alt+Enter` immediately deletes the `---` marker from the editor, sends the full file and project context to the configured CLI agent (`claude`, `codex`, or `gemini`) with whole-file edit permissions, and silently applies the returned edits in place as a single `Ctrl+Z` undo step (with automatic pin assignment for any new ports).
+
 ## [0.1.10] - 2026-12-03
 
 ### Added
